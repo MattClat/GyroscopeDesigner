@@ -1,5 +1,7 @@
 // Starting-point designs. Every preset must pass DRC with no errors (tests/presets.test.ts).
 import { createDesign, defaultJoint, defaultProfile } from "./defaults";
+import { resolve } from "../engine/resolver";
+import { freeSwingRange } from "../engine/sweep";
 import type { GyroDesign } from "./schema";
 
 export interface Preset {
@@ -22,7 +24,7 @@ function moon(name: string, style: "side-cantilever" | "pendant"): GyroDesign {
     r.shape = "crescent";
     r.profile = defaultProfile("rectangular");
     r.profile.fillet = 0;
-    r.crescent = { thicknessRatio: ratio, coverage: 250, backAngle: "auto", tipWidth: 2 };
+    r.crescent = { thicknessRatio: ratio, coverage: 250, backAngle: "auto", tipWidth: 2, sizeToParent: "auto", offset: 0 };
   }
   d.appearance.partColors[big.id] = "#d4a94f";
   d.appearance.partColors[small.id] = "#c9c4b8";
@@ -33,12 +35,33 @@ function moon(name: string, style: "side-cantilever" | "pendant"): GyroDesign {
   return d;
 }
 
+/** Moon with the small crescent pushed out into the big one's opening; its swing is limited to stay clear. */
+function moonOffset(): GyroDesign {
+  const d = moon("Moon gyroscope (offset)", "side-cantilever");
+  // eccentric small crescent (logo proportions): back pushed out, pins and tips kept on the axis
+  d.rings[1].crescent.sizeToParent = 0.9;
+  d.rings[1].crescent.offset = 0.1;
+  const m = resolve(d);
+  const range = freeSwingRange(m, 1);
+  if (range && !range.full) {
+    d.rings[1].joint.type = "limited";
+    d.rings[1].joint.limits = { min: Math.ceil(range.min), max: Math.floor(range.max) };
+  }
+  return d;
+}
+
 export const PRESETS: Preset[] = [
   {
     id: "moon",
     name: "Moon (two crescents)",
     description: "Big crescent held by its back on an L-arm, small crescent pinned at its sides, facing it.",
     make: () => moon("Moon gyroscope", "side-cantilever"),
+  },
+  {
+    id: "moon-offset",
+    name: "Moon, small crescent pushed out",
+    description: "Small crescent enlarged and shifted off-center into the big one's opening (logo look); its swing is limited by printed stops.",
+    make: moonOffset,
   },
   {
     id: "moon-pendant",

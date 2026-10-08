@@ -46,6 +46,25 @@ describe("crescent geometry", () => {
 });
 
 describe("moon presets", () => {
+  it("offset preset: small crescent pushed out, swing limited, still clean", () => {
+    const natural = resolve(presetById("moon")!.make()).rings[1];
+    const d = presetById("moon-offset")!.make();
+    const m = resolve(d);
+    const drc = runDrc(m, runSweep(m));
+    expect(drc.findings.filter((f) => f.severity === "error").map((f) => f.message)).toEqual([]);
+    expect(m.rings[1].Ro).toBeGreaterThan(natural.Ro + 8);
+    expect(m.joints[1].type).toBe("limited");
+    expect(m.joints[1].limits!.max).toBeGreaterThan(90);
+    expect(m.restPose.platformTilt).toBeLessThan(1);
+  });
+
+  it("an eccentric crescent keeps its back thickness and its pins tucked in", () => {
+    const g = crescentGeom(50, 16, 250, 0, 2, 0.1);
+    expect(g.thicknessAt(0)).toBeCloseTo(16, 3);
+    expect(g.outerAt(0)).toBeCloseTo(50, 3);
+    expect(g.outerAt(Math.PI / 2)!).toBeLessThan(46);
+  });
+
   for (const id of ["moon", "moon-pendant"])
     it(`${id}: pins automatically, passes DRC and the sweep, platform level at rest`, () => {
       const m = resolve(presetById(id)!.make());

@@ -3,7 +3,7 @@ import { BUSHING_ALLOW_PRESSURE, defaultRing, MATERIALS, PIN_YIELD, RING_PALETTE
 import type { GyroDesign, JointSpec } from "../model/schema";
 import { MAX_RINGS, MIN_RINGS } from "../model/schema";
 import { G_ACC } from "./resolver";
-import type { SweepResult } from "./sweep";
+import { freeSwingRange, type SweepResult } from "./sweep";
 import type { ResolvedJoint, ResolvedModel } from "./types";
 import type { Vec3 } from "./vec";
 import { cross, DEG, dot, len, mulMV, scale, sub, wrapPi } from "./vec";
@@ -117,7 +117,16 @@ export function runDrc(m: ResolvedModel, sweep?: SweepResult | null): DrcResult 
     const c = jt.envelopeClearance;
     const gap = jt.index === 0 ? m.stand.gap : m.rings[jt.index - 1]?.gapToChild ?? d.layout.defaultRadialGap;
     const floor = proc.gapRange[0] / 2;
-    if (c.nominal < gap - 0.01 || c.nominal < floor) {
+    const limited = jt.type === "limited";
+    if (limited && c.nominal < gap - 0.01) {
+      add({
+        key: `ENV-01:limited:${jt.index}`,
+        rule: "ENV-01",
+        severity: "info",
+        message: `${jt.label}: the child reaches into the parent's opening (would hit at full spin); it relies on the ${jt.limits?.min ?? "?"}…${jt.limits?.max ?? "?"}° swing limits, which the sampled sweep checks.`,
+        parts: [partJoint(jt.index)],
+      });
+    } else if (c.nominal < gap - 0.01 || c.nominal < floor) {
       const deficit = Math.max(gap, floor) - c.nominal;
       add({
         key: `ENV-01:${jt.index}`,
@@ -129,7 +138,18 @@ export function runDrc(m: ResolvedModel, sweep?: SweepResult | null): DrcResult 
         parts: [partJoint(jt.index)],
         focus: pivotWorld(m, jt, 1),
         fix:
-          gap < floor && jt.index > 0
+          jt.index > 0 && m.rings[jt.index]?.crescent && d.rings[jt.index]?.crescent.sizeToParent !== "auto"
+            ? {
+                label: "Limit the swing to the collision-free range",
+                apply: (x) => {
+                  const r = freeSwingRange(m, jt.index);
+                  const spec = jointSpecRef(x, jt.index);
+                  if (!r) return;
+                  spec.type = r.full ? "revolute" : "limited";
+                  if (!r.full) spec.limits = { min: Math.ceil(r.min), max: Math.floor(r.max) };
+                },
+              }
+            : gap < floor && jt.index > 0
             ? { label: `Set running gap to the layout default`, apply: (x) => void (x.rings[jt.index - 1].gapToChild = "auto") }
             : d.layout.sizingMode === "outside-in" && d.layout.outerDiameter !== "auto"
             ? {

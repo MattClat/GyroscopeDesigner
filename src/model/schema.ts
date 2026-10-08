@@ -203,10 +203,20 @@ export const CrescentSpec = z.object({
   backAngle: AutoNum,
   /** minimum tip width; tips are truncated where the crescent gets thinner and rounded */
   tipWidth: num,
+  /**
+   * Outer radius as a fraction of the parent ring's. "auto" nests it inside the parent's thickest point so
+   * it can spin 360°; a larger value pushes it out into the parent's opening, which needs a limited swing.
+   */
+  sizeToParent: AutoNum.default("auto"),
+  /**
+   * Shift of the crescent's outer circle toward its back, as a fraction of its outer radius. The back moves
+   * out while the parts on the pivot axis (pins, tips) stay tucked in: an eccentric moon.
+   */
+  offset: num.default(0),
 });
 export type CrescentSpec = z.infer<typeof CrescentSpec>;
 
-export const DEFAULT_CRESCENT: CrescentSpec = { thicknessRatio: 0.28, coverage: 250, backAngle: "auto", tipWidth: 2 };
+export const DEFAULT_CRESCENT: CrescentSpec = { thicknessRatio: 0.28, coverage: 250, backAngle: "auto", tipWidth: 2, sizeToParent: "auto", offset: 0 };
 
 export const RingSpec = z.object({
   id: z.string(),

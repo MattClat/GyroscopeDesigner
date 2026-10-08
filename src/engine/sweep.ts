@@ -390,6 +390,48 @@ export function runSweep(m: ResolvedModel, opts: { step?: number; combined?: num
   return { collisions, poses, checks, ms: Date.now() - t0 };
 }
 
+/**
+ * Collision-free swing of joint j around its rest angle, other joints at rest: steps outward both ways
+ * until the child's side of the chain hits anything outside it. Returns degrees, already shrunk by a margin
+ * for the printed stops, or null if the rest pose itself collides.
+ */
+export function freeSwingRange(m: ResolvedModel, j: number, stepDeg = 2, marginDeg = 5): { min: number; max: number; full: boolean } | null {
+  const bodies = buildCollisionBodies(m, 2);
+  const chain = m.joints.map((jt) => ({ frameInParent: jt.frameInParent, fixed: jt.type === "fixed" }));
+  const inner = bodies.filter((b) => b.body >= j);
+  const outer = bodies.filter((b) => b.body < j);
+  const pairs: { A: CollisionBody; B: CollisionBody; pts: Vec3[] }[] = [];
+  for (const A of inner)
+    for (const B of outer) {
+      const cull = (X: CollisionBody, Y: CollisionBody) =>
+        X.points.filter((p) => {
+          const r = len(p);
+          return r >= Y.rMin - 0.5 && r <= Y.rMax + 0.5;
+        });
+      pairs.push({ A, B, pts: cull(A, B) }, { A: B, B: A, pts: cull(B, A) });
+    }
+  const base = m.restPose.angles.map((a) => a * DEG);
+  const hits = (deg: number) => {
+    const ang = [...base];
+    ang[j] = deg * DEG;
+    const X = bodyTransforms(chain, ang);
+    const xf = (b: CollisionBody): Xform => (b.body < 0 ? { R: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0] } : X[b.body]);
+    for (const { A, B, pts } of pairs) {
+      const T = composeX(invertX(xf(B)), xf(A));
+      for (const p of pts) if (B.sdf(applyX(T, p)) < -0.05) return true;
+    }
+    return false;
+  };
+  const a0 = m.restPose.angles[j] ?? 0;
+  if (hits(a0)) return null;
+  let hi = a0;
+  while (hi < a0 + 180 && !hits(hi + stepDeg)) hi += stepDeg;
+  let lo = a0;
+  while (lo > a0 - 180 && !hits(lo - stepDeg)) lo -= stepDeg;
+  const full = hi >= a0 + 180 && lo <= a0 - 180;
+  return full ? { min: -180, max: 180, full } : { min: lo + marginDeg, max: hi - marginDeg, full };
+}
+
 /** Quick collision check at a single pose (viewer live monitor). Returns colliding body ids. */
 export function collisionsAtPose(bodies: CollisionBody[], m: ResolvedModel, anglesRad: number[], stride = 4): Set<string> {
   const chain = m.joints.map((j) => ({ frameInParent: j.frameInParent, fixed: j.type === "fixed" }));

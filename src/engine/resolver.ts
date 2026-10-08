@@ -490,7 +490,7 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
     specs[i].radialThickness !== "auto" ? (specs[i].radialThickness as number) : Math.max(minT, specs[i].crescent.thicknessRatio * R);
   const cresGeom = (i: number, R: number, t: number, back: number) => {
     const c = specs[i].crescent;
-    return crescentGeom(R, t, c.coverage, back, c.tipWidth);
+    return crescentGeom(R, t, c.coverage, back, c.tipWidth, c.offset ?? 0);
   };
   const cresArc = (g: CrescentGeom): ArcResolved => ({
     full: false,
@@ -521,8 +521,9 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
         ls.push({ sign: allowed[0] === 1 ? -1 : 1, reason: "Anchor style uses a single stand pivot" });
       const check = (i: number, ang: number, wall: number, what: string) => {
         const m = (k.bossR + specs[i].arc.endMarginFromBoss) / Math.max(st.rMid[i], 5);
-        if (!hasMaterialAt(arcOf(i), ang, m)) return `${specs[i].name} has no material at ${what}`;
         const g = geoms[i];
+        if (g ? !(g.thicknessAt(ang - m) > 0 && g.thicknessAt(ang + m) > 0) : !hasMaterialAt(arcOf(i), ang, m))
+          return `${specs[i].name} has no material at ${what}`;
         if (g && g.thicknessAt(ang) < wall) return `${specs[i].name} is only ${fmt(g.thicknessAt(ang), 1)} mm thick at ${what} (needs ${fmt(wall, 1)})`;
         return null;
       };
@@ -710,8 +711,9 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
     const p = prof[i];
     const g = cres[i];
     if (g) {
-      const inner = g.innerAt(ang) ?? Ro[i] - g.tipWidth;
-      return { inner, outer: Ro[i], sagR: side === "parent" ? g.r : 0 };
+      const outer = g.outerAt(ang) ?? Ro[i];
+      const inner = g.innerAt(ang) ?? outer - g.tipWidth;
+      return { inner, outer, sagR: side === "parent" ? g.r : 0 };
     }
     if (side === "child") return { inner: p.innerAtAxis, outer: p.outerAtAxis, sagR: 0 };
     const ext = tau === 0 ? ([p.innerAtAxis, p.outerAtAxis] as [number, number]) : (rayExtent(p.poly, tau) ?? [p.innerAtAxis, p.outerAtAxis]);
@@ -788,6 +790,8 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
         },
         tVals[i] + 0.5,
       );
+      const sizeTo = isCres[i] ? specs[i].crescent.sizeToParent : "auto";
+      if (sizeTo !== "auto") Ro[i] = sizeTo * Ro[i - 1];
       prof[i] = mkProf(i, Ro[i]);
       finalizeRing(i);
       const formula =
@@ -802,6 +806,27 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
       if (i + 1 < J) solveChildJoint(i + 1);
       envelopes[i] = envelopeOfRing(i);
     }
+  }
+  // crescents sized relative to their parent: grow (or shrink) them after the chain. Rings inside were
+  // sized from the natural fit, so growing only adds clearance; overlapping the parent's thickest
+  // point is allowed and then relies on a limited swing (ENV-01 / ENV-02).
+  if (!outsideIn) {
+    let changed = false;
+    for (let i = 1; i < N; i++) {
+      const sizeTo = isCres[i] ? specs[i].crescent.sizeToParent : "auto";
+      if (sizeTo === "auto") continue;
+      const natural = Ro[i];
+      Ro[i] = sizeTo * Ro[i - 1];
+      prof[i] = mkProf(i, Ro[i]);
+      finalizeRing(i);
+      prov[`ring.${i}.Ro`] = `${specs[i].name} outer radius = ${fmt(sizeTo, 2)} x parent ${fmt(Ro[i - 1])} = ${fmt(Ro[i])} mm (a full-spin fit would be ${fmt(natural)} mm)`;
+      changed = true;
+    }
+    if (changed)
+      for (let i = N - 1; i >= 0; i--) {
+        if (i + 1 < J) solveChildJoint(i + 1);
+        envelopes[i] = envelopeOfRing(i);
+      }
   }
   for (let i = 0; i < N; i++)
     prov[`ring.${i}.envelope`] =

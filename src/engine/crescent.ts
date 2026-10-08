@@ -17,14 +17,61 @@ export interface CrescentGeom {
   plan: P2[]; // counter-clockwise (x, y)
   valid: boolean;
   note: string;
-  /** distance from the center to the inner edge along ring-local angle a, or null where there is no material */
+  /** outer circle shift toward the back (mm); 0 = concentric */
+  offset: number;
+  /** distance from the gyro center to the inner edge along ring-local angle a, or null where there is no material */
   innerAt: (a: number) => number | null;
+  /** distance to the outer edge along angle a (equals R everywhere for a concentric crescent) */
+  outerAt: (a: number) => number | null;
   thicknessAt: (a: number) => number;
+}
+
+/** Entry/exit distances of the ray from the origin at angle a through a closed polygon. */
+function rayHits(plan: P2[], a: number): [number, number] | null {
+  const dx = Math.cos(a);
+  const dy = Math.sin(a);
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (let i = 0; i < plan.length; i++) {
+    const p = plan[i];
+    const q = plan[(i + 1) % plan.length];
+    const ex = q[0] - p[0];
+    const ey = q[1] - p[1];
+    const den = dx * ey - dy * ex;
+    if (Math.abs(den) < 1e-12) continue;
+    const s = (p[0] * ey - p[1] * ex) / den;
+    const u = (p[0] * dy - p[1] * dx) / den;
+    if (u >= 0 && u <= 1 && s > 0) {
+      lo = Math.min(lo, s);
+      hi = Math.max(hi, s);
+    }
+  }
+  return lo < hi ? [lo, hi] : null;
 }
 
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
 
-export function crescentGeom(R: number, t: number, coverageDeg: number, back: number, tipWidth: number): CrescentGeom {
+/**
+ * R is the outer radius measured at the back (the farthest point from the gyro center). With offsetFrac > 0
+ * the outer circle (radius R - offset) is shifted toward the back by offset = offsetFrac * R.
+ */
+export function crescentGeom(R: number, t: number, coverageDeg: number, back: number, tipWidth: number, offsetFrac = 0): CrescentGeom {
+  const off = Math.max(0, Math.min(0.3, offsetFrac)) * R;
+  const local = concentricCrescent(R - off, t, coverageDeg, back, tipWidth);
+  const bx = off * Math.cos(back);
+  const by = off * Math.sin(back);
+  const plan: P2[] = local.plan.map(([x, y]) => [x + bx, y + by]);
+  if (off === 0) return { ...local, R, offset: 0 };
+  const innerAt = (a: number) => rayHits(plan, a)?.[0] ?? null;
+  const outerAt = (a: number) => rayHits(plan, a)?.[1] ?? null;
+  const thicknessAt = (a: number) => {
+    const h = rayHits(plan, a);
+    return h ? h[1] - h[0] : 0;
+  };
+  return { ...local, R, offset: off, plan, innerAt, outerAt, thicknessAt };
+}
+
+function concentricCrescent(R: number, t: number, coverageDeg: number, back: number, tipWidth: number): CrescentGeom {
   let note = "";
   let valid = true;
   const tt = Math.min(Math.max(t, 0.5), R * 0.95);
@@ -93,7 +140,8 @@ export function crescentGeom(R: number, t: number, coverageDeg: number, back: nu
     plan.push([s * Math.cos(a), s * Math.sin(a)]);
   }
   tip(back - psiTip, -1, false);
-  return { R, t: tt, back: wrap(back), e, r, psiTip, tipWidth: tw, plan, valid, note, innerAt, thicknessAt };
+  const outerAt = (a: number) => (innerAt(a) === null ? null : R);
+  return { R, t: tt, back: wrap(back), e, r, psiTip, tipWidth: tw, plan, valid, note, offset: 0, innerAt, outerAt, thicknessAt };
 }
 
 /** Plan polygon signed distance (negative inside); exact for the boundary polyline. */

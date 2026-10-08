@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { hasMaterialAt } from "../engine/platform";
 import { CONFIG_LABEL } from "../engine/resolver";
 import { STAND_OPTIONS } from "../engine/stand";
+import { freeSwingRange } from "../engine/sweep";
 import type { ArcResolved, ResolvedModel } from "../engine/types";
 import { DEG } from "../engine/vec";
 import {
@@ -86,6 +87,32 @@ function JointFields({ spec, set, j, model, isAnchor }: { spec: JointSpec; set: 
         <Row label="Limits" unit="°">
           <input className="num" type="number" value={spec.limits.min} onChange={(e) => set((s) => void (s.limits!.min = +e.target.value), `lmin${j}`)} />
           <input className="num" type="number" value={spec.limits.max} onChange={(e) => set((s) => void (s.limits!.max = +e.target.value), `lmax${j}`)} />
+        </Row>
+      )}
+      {!isAnchor && (
+        <Row label="" hint="Find how far this ring can swing from rest before it hits anything, and set printed stops there (5° margin)">
+          <button
+            className="chip"
+            onClick={() => {
+              const r = freeSwingRange(model, j);
+              if (!r) {
+                useStore.getState().notify("This joint already collides at its rest pose.");
+                return;
+              }
+              set((s) => {
+                if (r.full) {
+                  s.type = "revolute";
+                  s.limits = undefined;
+                } else {
+                  s.type = "limited";
+                  s.limits = { min: Math.ceil(r.min), max: Math.floor(r.max) };
+                }
+              });
+              useStore.getState().notify(r.full ? "Free to spin 360°: no stops needed." : `Free swing ${Math.ceil(r.min)}° … ${Math.floor(r.max)}°: stops set.`);
+            }}
+          >
+            Fit swing limits
+          </button>
         </Row>
       )}
       <SelectField
@@ -277,6 +304,29 @@ function RingNode({ ring, i, model, upd, count }: { ring: RingSpec; i: number; m
               digits={0}
               onChange={(v) => setR((x) => void (x.crescent.backAngle = v), `cb${ring.id}`)}
               prov={`${model.provenance[`ring.${i}.back`] ?? ""} Auto tries the four quarter turns and keeps the one that pins best (two pins where the crescent is thick enough), preferring the crescents to face each other.`}
+            />
+            {i > 0 && (
+              <AutoField
+                label="Size vs parent"
+                value={ring.crescent.sizeToParent ?? "auto"}
+                resolved={r.Ro / (model.rings[i - 1]?.Ro || 1)}
+                unit="× R"
+                step={0.01}
+                digits={3}
+                onChange={(v) => setR((x) => void (x.crescent.sizeToParent = v), `cs${ring.id}`)}
+                prov={`${model.provenance[`ring.${i}.Ro`] ?? ""} Auto nests it inside the parent's thickest point so it can spin 360°. Larger pushes it out into the parent's opening; then use "Fit swing limits" on its joint.`}
+              />
+            )}
+            <NumField
+              label="Offset"
+              value={ring.crescent.offset ?? 0}
+              unit="× R"
+              step={0.01}
+              digits={2}
+              min={0}
+              max={0.3}
+              onChange={(v) => setR((x) => void (x.crescent.offset = v), `co${ring.id}`)}
+              prov="Shifts the crescent's outer circle toward its back. The back moves out while the pins and tips on the pivot axis stay tucked in, like a moon drawn off-center."
             />
             <NumField label="Tip width" value={ring.crescent.tipWidth} unit="mm" step={0.25} digits={2} min={0.8} onChange={(v) => setR((x) => void (x.crescent.tipWidth = v), `ct${ring.id}`)} />
             <div className="readout">
