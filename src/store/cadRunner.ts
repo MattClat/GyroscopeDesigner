@@ -1,0 +1,89 @@
+// Runs the CAD export in a worker and packages the files for download.
+import { strToU8, zipSync } from "fflate";
+import { readme } from "../engine/report";
+import type { GeometryMode, PoseMode } from "../cad/build";
+import type { CadRequest, CadResponse } from "../workers/cadWorker";
+import { bomCsv } from "../ui/RightPanel";
+import { useStore } from "./designStore";
+import { runSweepTest } from "./sweepRunner";
+
+let worker: Worker | null = null;
+let seq = 0;
+
+export type CadExportKind = "assembly" | "package";
+
+const safe = (s: string) => s.replace(/[^A-Za-z0-9_.-]+/g, "_");
+
+function save(name: string, data: BlobPart, type: string) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([data], { type }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+export async function exportCad(kind: CadExportKind, mode: GeometryMode, pose: PoseMode, onProgress: (msg: string | null) => void) {
+  const st = useStore.getState();
+  if (st.drc.blocking > 0) {
+    st.notify(`Export blocked: ${st.drc.blocking} DRC error${st.drc.blocking > 1 ? "s" : ""}. Fix or override them in the DRC tab.`);
+    return;
+  }
+  // ENV-02: the sampled sweep runs before export
+  if (!(st.sweep.status === "done" && st.sweep.forDesign === st.design)) {
+    onProgress("Running the sweep test (ENV-02)");
+    const r = await runSweepTest();
+    if (!r) {
+      onProgress(null);
+      return;
+    }
+    if (r.collisions.length) {
+      onProgress(null);
+      useStore.getState().notify("Export stopped: the sweep test found collisions (see DRC).");
+      return;
+    }
+  }
+  const design = useStore.getState().design;
+  const model = useStore.getState().model;
+  const drc = useStore.getState().drc;
+  if (!worker) worker = new Worker(new URL("../workers/cadWorker.ts", import.meta.url), { type: "module" });
+  const id = ++seq;
+  onProgress("Starting the CAD build");
+  const res = await new Promise<CadResponse["done"] | null>((resolveP) => {
+    const w = worker!;
+    const onMsg = (e: MessageEvent<CadResponse>) => {
+      if (e.data.id !== id) return;
+      if (e.data.progress) onProgress(e.data.progress);
+      if (e.data.error) {
+        w.removeEventListener("message", onMsg);
+        useStore.getState().notify(`CAD export failed: ${e.data.error}`);
+        resolveP(null);
+      }
+      if (e.data.done) {
+        w.removeEventListener("message", onMsg);
+        resolveP(e.data.done);
+      }
+    };
+    w.addEventListener("message", onMsg);
+    const req: CadRequest = { id, design, mode, pose, parts: kind === "package" };
+    w.postMessage(req);
+  });
+  onProgress(null);
+  if (!res) return;
+  const base = safe(design.meta.name) || "gyroscope";
+  if (kind === "assembly") {
+    save(`${base}_assembly.step`, res.assembly, "application/step");
+  } else {
+    const files: Record<string, Uint8Array> = {
+      "assembly.step": new Uint8Array(res.assembly),
+      "BOM.csv": strToU8(bomCsv()),
+      "README.md": strToU8(readme(model, drc)),
+      "design.json": strToU8(JSON.stringify(design, null, 2)),
+    };
+    for (const p of res.parts) {
+      files[`parts/${safe(p.name)}.step`] = new Uint8Array(p.step);
+      files[`print/${safe(p.name)}.stl`] = new Uint8Array(p.stl);
+    }
+    save(`${base}_package.zip`, zipSync(files, { level: 6 }) as Uint8Array<ArrayBuffer>, "application/zip");
+  }
+  useStore.getState().notify(`CAD export ready (${(res.ms / 1000).toFixed(1)} s, ${mode === "compensated" ? "process-compensated" : "nominal"} holes).`);
+}

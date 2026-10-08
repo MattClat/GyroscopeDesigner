@@ -15,11 +15,14 @@
   "dependencies": {
     "@react-three/drei": "9.122.0",
     "@react-three/fiber": "8.18.0",
+    "fflate": "0.8.2",
     "idb-keyval": "6.2.1",
     "immer": "10.2.0",
     "lz-string": "1.5.0",
     "react": "18.3.1",
     "react-dom": "18.3.1",
+    "replicad": "1.1.0",
+    "replicad-opencascadejs": "1.1.0",
     "three": "0.169.0",
     "zod": "3.25.76",
     "zustand": "4.5.7"

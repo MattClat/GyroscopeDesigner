@@ -1,0 +1,39 @@
+// B-rep build with OpenCascade (WASM) for the moon preset: solids build, volumes agree with the
+// analytic model, and the STEP assembly carries named parts and purchased hardware.
+import path from "node:path";
+import { beforeAll, describe, expect, it } from "vitest";
+import opencascade from "replicad-opencascadejs";
+import { measureVolume, setOC } from "replicad";
+import { assemblySTEP, buildCad } from "../src/cad/build";
+import { resolve } from "../src/engine/resolver";
+import { MATERIALS } from "../src/model/defaults";
+import { presetById } from "../src/model/presets";
+
+beforeAll(async () => {
+  const oc = await (opencascade as unknown as (o: object) => Promise<unknown>)({
+    locateFile: () => path.resolve("node_modules/replicad-opencascadejs/dist/replicad_single.wasm"),
+    print: () => undefined,
+    printErr: () => undefined,
+  });
+  setOC(oc as Parameters<typeof setOC>[0]);
+}, 60000);
+
+describe("CAD export", () => {
+  it("moon on the axis: parts match the analytic volumes and the STEP names every part", async () => {
+    const m = resolve(presetById("moon-axis")!.make());
+    const parts = buildCad(m, { mode: "compensated", pose: "rest" });
+    const vol = (name: string) => measureVolume(parts.find((p) => p.name === name)!.shape);
+    const analytic = (mass: number, material: string, factor: number) => (mass / (MATERIALS[material as "PETG"].density * factor)) * 1000;
+    // pads add and pockets/holes remove a little material: within 5 %
+    for (const r of m.rings) expect(vol(r.name) / analytic(r.mass.m, r.material, r.densityFactor)).toBeGreaterThan(0.95);
+    for (const c of m.moon!.crescents) {
+      const ratio = vol(c.name) / analytic(c.ring.mass.m, c.ring.material, c.ring.densityFactor);
+      expect(ratio).toBeGreaterThan(0.95);
+      expect(ratio).toBeLessThan(1.05);
+    }
+    const step = await assemblySTEP(parts).text();
+    for (const name of ["Ring A", "Ring B", "Big crescent", "Small crescent", "PURCHASED_Bushing", "PURCHASED_Pin_3x"]) expect(step).toContain(name);
+    // two axle pins, ring A's two bushings, ring B's bushings, two stand arms x 2 stacked
+    expect(parts.filter((p) => p.name.startsWith("PURCHASED_Bushing")).length).toBe(m.bom.find((l) => l.item.startsWith("PURCHASED_Bushing"))!.qty);
+  }, 120000);
+});

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { assemblySequence } from "../engine/assembly";
 import { readme } from "../engine/report";
 import { deleteSnapshot, downloadText, loadSnapshots, saveSnapshot, shareUrl, useStore, type Snapshot } from "../store/designStore";
+import { exportCad, type CadExportKind } from "../store/cadRunner";
 import { runSweepTest } from "../store/sweepRunner";
 import { bomCsv } from "./RightPanel";
 import { saveJson } from "./TopBar";
@@ -119,6 +120,13 @@ export function ExportPanel() {
   const notify = useStore((s) => s.notify);
   const load = useStore((s) => s.load);
   const [geom, setGeom] = useState<"compensated" | "nominal">("compensated");
+  const [pose, setPose] = useState<"rest" | "zero">("rest");
+  const [busy, setBusy] = useState<string | null>(null);
+  const runCad = (kind: CadExportKind) => {
+    if (busy) return;
+    setBusy("Starting");
+    exportCad(kind, geom, pose, (msg) => setBusy(msg)).finally(() => setBusy(null));
+  };
   const [snaps, setSnaps] = useState<Snapshot[]>([]);
   const [snapName, setSnapName] = useState("");
   useEffect(() => {
@@ -127,25 +135,35 @@ export function ExportPanel() {
   const sweepCurrent = sweep.status === "done" && sweep.forDesign === design;
   const blocked = drc.blocking > 0;
   const base = design.meta.name.replace(/\W+/g, "_") || "design";
-  const items: { name: string; desc: string; ready: boolean; action?: () => void; milestone?: string }[] = [
+  const items: { name: string; desc: string; ready: boolean; action?: () => void; milestone?: string; cad?: boolean; label?: string }[] = [
+    {
+      name: "Full package (.zip)",
+      desc: "assembly.step + parts/*.step + print/*.stl + BOM, README and design.json",
+      ready: true,
+      cad: true,
+      label: "Export",
+      action: () => runCad("package"),
+    },
+    { name: "assembly.step", desc: "STEP AP214 assembly: named, colored solids with pockets, ribs and holes; hardware as separate PURCHASED_ bodies", ready: true, cad: true, label: "Export", action: () => runCad("assembly") },
     { name: "design.json", desc: "Source design for reloading", ready: true, action: saveJson },
     { name: "BOM.csv", desc: "Parts, stock sizes, suppliers and cost", ready: true, action: () => downloadText(`${base}_BOM.csv`, bomCsv(), "text/csv") },
     { name: "README.md", desc: "Summary, process profile, warnings and overrides", ready: true, action: () => downloadText(`${base}_README.md`, readme(model, drc), "text/markdown") },
-    { name: "assembly.step", desc: "AP214 assembly with named parts, instanced hardware, XCAF colors", ready: false, milestone: "M3" },
-    { name: "parts/*.step", desc: "One STEP per manufactured part", ready: false, milestone: "M3" },
-    { name: "print/*.3mf, *.stl", desc: "Print-ready plates with AMS colors and ballast modifiers", ready: false, milestone: "M3" },
-    { name: "print/fit_coupon.3mf", desc: "Calibration coupon for this profile", ready: false, milestone: "M2" },
-    { name: "jigs/*.3mf", desc: "Press anvils, pin drift guide, assembly cradle", ready: false, milestone: "M4" },
-    { name: "instructions.pdf · fit_report.pdf", desc: "Illustrated steps, per-joint fit report", ready: false, milestone: "M4" },
+    { name: "print/*.3mf plates", desc: "Print-ready plates with AMS colors and ballast modifiers (STL per part is in the package now)", ready: false, milestone: "later" },
+    { name: "print/fit_coupon", desc: "Calibration coupon for this profile", ready: false, milestone: "next" },
+    { name: "jigs/*", desc: "Press anvils, pin drift guide, assembly cradle, lock-angle jig", ready: false, milestone: "later" },
+    { name: "instructions.pdf · fit_report.pdf", desc: "Illustrated steps, per-joint fit report", ready: false, milestone: "later" },
   ];
   return (
     <div className="panel left mode-panel">
       <div className="mode-head">
         <h3>Export package</h3>
         <div className={`note ${blocked ? "err" : "ok"}`}>
-          {blocked ? `${drc.blocking} DRC error${drc.blocking > 1 ? "s" : ""} block the CAD export. Fix them or override with a typed acknowledgement (DRC tab).` : "DRC passes: the CAD export is unblocked."}
+          {blocked
+            ? `${drc.blocking} DRC error${drc.blocking > 1 ? "s" : ""} block the CAD export. Fix them or override with a typed acknowledgement (DRC tab).`
+            : "DRC passes: the CAD export is unblocked. Exporting runs the sweep test first if needed, then builds the solids (a few seconds)."}
         </div>
-        {!sweepCurrent && (
+        {busy && <div className="note">⏳ {busy}…</div>}
+        {!sweepCurrent && !busy && (
           <div className="note warn">
             The sampled sweep (ENV-02) runs before export.{" "}
             <button className="chip" onClick={() => runSweepTest()}>
@@ -165,6 +183,17 @@ export function ExportPanel() {
           </button>
         </div>
       </div>
+      <div className="row">
+        <label>Pose</label>
+        <div className="ctl seg">
+          <button className={pose === "rest" ? "on" : ""} onClick={() => setPose("rest")} title="Rings as they settle (the viewer's Rest pose)">
+            As displayed (rest)
+          </button>
+          <button className={pose === "zero" ? "on" : ""} onClick={() => setPose("zero")} title="All free joints at zero: rings coplanar">
+            All joints at 0°
+          </button>
+        </div>
+      </div>
       <div className="export-list">
         {items.map((it) => (
           <div key={it.name} className={`export-item ${it.ready ? "" : "pending"}`}>
@@ -173,8 +202,13 @@ export function ExportPanel() {
               <div className="muted">{it.desc}</div>
             </div>
             {it.ready ? (
-              <button className="chip primary" onClick={it.action}>
-                Download
+              <button
+                className="chip primary"
+                onClick={it.action}
+                disabled={!!it.cad && (blocked || !!busy)}
+                title={it.cad && blocked ? "Fix or override the DRC errors first" : undefined}
+              >
+                {it.label ?? "Download"}
               </button>
             ) : (
               <span className="badge muted">{it.milestone}</span>
