@@ -1,5 +1,6 @@
 import { Canvas } from "@react-three/fiber";
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import { overallDimensions } from "../engine/dimensions";
 import { runSweepTest } from "../store/sweepRunner";
 import { jointSpecRef } from "../engine/drc";
 import type { GyroDesign } from "../model/schema";
@@ -44,6 +45,7 @@ export function Viewport() {
   const stale = sweep.status === "done" && sweep.forDesign !== design;
   const angles = poseAngles(model, view);
   const satAngles = satPoseAngles(model, view);
+  const dims = useMemo(() => overallDimensions(model, angles, satAngles), [model, angles.join(), satAngles.join()]);
   const R = model.outerDiameter / 2;
 
   return (
@@ -225,7 +227,7 @@ export function Viewport() {
       </div>
 
       <div className="vp-status">
-        Ø{model.outerDiameter.toFixed(1)} mm · {model.totalMass.toFixed(0)} g · center {model.centerHeight.toFixed(0)} mm · resolve {model.resolveMs.toFixed(1)} ms
+        overall {dims.size.map((x) => x.toFixed(0)).join(" × ")} mm ({dims.size.map((x) => (x / 25.4).toFixed(1)).join(" × ")} in) · Ø{model.outerDiameter.toFixed(1)} mm · {model.totalMass.toFixed(0)} g · resolve {model.resolveMs.toFixed(1)} ms
       </div>
     </div>
   );

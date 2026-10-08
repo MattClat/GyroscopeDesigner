@@ -1,11 +1,13 @@
 import { useState } from "react";
+import { mmIn, overallDimensions } from "../engine/dimensions";
 import { RULES, type Finding } from "../engine/drc";
+import { poseAngles, satPoseAngles } from "../viewer/Scene";
 import { CONFIG_LABEL } from "../engine/resolver";
 import type { StackResult } from "../engine/types";
 import { MATERIALS } from "../model/defaults";
 import { downloadText, useStore } from "../store/designStore";
 
-type Tab = "drc" | "fit" | "mass" | "bom";
+type Tab = "drc" | "fit" | "mass" | "size" | "bom";
 
 const f = (x: number | null | undefined, d = 2) => (x === null || x === undefined || !Number.isFinite(x) ? "—" : x.toFixed(d));
 
@@ -24,6 +26,9 @@ export function RightPanel({ initial = "drc" as Tab }) {
         <button className={tab === "mass" ? "on" : ""} onClick={() => setTab("mass")}>
           Mass & balance
         </button>
+        <button className={tab === "size" ? "on" : ""} onClick={() => setTab("size")}>
+          Size
+        </button>
         <button className={tab === "bom" ? "on" : ""} onClick={() => setTab("bom")}>
           BOM
         </button>
@@ -32,6 +37,7 @@ export function RightPanel({ initial = "drc" as Tab }) {
         {tab === "drc" && <DrcTab />}
         {tab === "fit" && <FitTab />}
         {tab === "mass" && <MassTab />}
+        {tab === "size" && <SizeTab />}
         {tab === "bom" && <BomTab />}
       </div>
     </div>
@@ -410,6 +416,58 @@ export function MassTab() {
         <div className="note">
           Analytic mass properties with an FDM shell + infill model. {N > 0 ? "Enter slicer-reported masses after milestone 2 to rescale." : ""}
         </div>
+      </div>
+    </div>
+  );
+}
+
+export function SizeTab() {
+  const model = useStore((s) => s.model);
+  const view = useStore((s) => s.view);
+  const dim = overallDimensions(model, poseAngles(model, view), satPoseAngles(model, view));
+  const row = (label: string, mm: number | null, hint?: string) => (
+    <tr title={hint}>
+      <td>{label}</td>
+      <td>{mm === null ? "—" : mmIn(mm)}</td>
+    </tr>
+  );
+  return (
+    <div className="mass">
+      <div className="card">
+        <div className="card-title">Overall, as displayed (stand included)</div>
+        <table className="kv">
+          <tbody>
+            {row("Width (X)", dim.size[0], "Left to right in the front view")}
+            {row("Depth (Y)", dim.size[1], "Front to back")}
+            {row("Height (Z)", dim.size[2], "Base to the highest point")}
+          </tbody>
+        </table>
+        <div className="note">Follows the pose shown in the viewport (joint angles panel).</div>
+      </div>
+      <div className="card">
+        <div className="card-title">Room to spin (every ring and crescent free to turn)</div>
+        <table className="kv">
+          <tbody>
+            {row("Width (X)", dim.spinSize[0])}
+            {row("Depth (Y)", dim.spinSize[1])}
+            {row("Height (Z)", dim.spinSize[2])}
+          </tbody>
+        </table>
+        <div className="note">The space to leave on a shelf: the stand plus the sphere the moving parts sweep.</div>
+      </div>
+      <div className="card">
+        <div className="card-title">Key dimensions</div>
+        <table className="kv">
+          <tbody>
+            {row("Outer diameter", model.outerDiameter, "Largest ring or crescent outer diameter")}
+            {row("Moving parts sweep", dim.sweepDiameter, "Diameter of the sphere the moving parts sweep")}
+            {row("Center height", dim.centerHeight, "Gyroscope center above the base")}
+            {row("Base diameter", dim.baseDiameter)}
+            {model.rings.map((r) => row(`${r.name} Ø`, 2 * r.Ro))}
+            {(model.moon?.crescents ?? []).map((c) => row(`${c.name} back Ø`, 2 * c.ring.Ro, "Twice the crescent's back radius"))}
+            {row("Ball", 2 * model.platform.ballRadius)}
+          </tbody>
+        </table>
       </div>
     </div>
   );
