@@ -1,0 +1,757 @@
+import type { Draft } from "immer";
+import { useEffect } from "react";
+import { hasMaterialAt } from "../engine/platform";
+import { CONFIG_LABEL } from "../engine/resolver";
+import { STAND_OPTIONS } from "../engine/stand";
+import type { ArcResolved, ResolvedModel } from "../engine/types";
+import { DEG } from "../engine/vec";
+import {
+  defaultRing,
+  HARDWARE_LIBRARY,
+  MATERIALS,
+  PROCESS_PROFILES,
+  RING_PALETTE,
+} from "../model/defaults";
+import { PRESETS } from "../model/presets";
+import type { AnchorStyle, GyroDesign, JointSpec, MaterialId, ProfileKind, RingSpec, StandKind } from "../model/schema";
+import { MAX_RINGS } from "../model/schema";
+import { useStore } from "../store/designStore";
+import { AngleDial, AutoField, CheckField, NumField, Row, Section, SelectField, Sub, TextField, TolField } from "./fields";
+
+type Upd = (fn: (d: Draft<GyroDesign>) => void, key?: string) => void;
+
+const PROFILE_OPTS: { value: ProfileKind; label: string }[] = [
+  { value: "spherical-band", label: "Spherical band" },
+  { value: "rectangular", label: "Rectangular, filleted" },
+  { value: "d-round", label: "D / rounded outer" },
+  { value: "flat-tube", label: "Flat-bottom tube" },
+  { value: "channel", label: "Channel (inlay groove)" },
+];
+const MATERIAL_OPTS = (Object.keys(MATERIALS) as MaterialId[]).map((k) => ({ value: k, label: MATERIALS[k].label }));
+const ANCHOR_OPTS: { value: AnchorStyle; label: string }[] = [
+  { value: "side-trunnion", label: "Side trunnion" },
+  { value: "center-vertical", label: "Center vertical (polar)" },
+  { value: "bottom-spindle", label: "Bottom spindle" },
+  { value: "tilted-axis", label: "Tilted axis (armillary)" },
+  { value: "side-cantilever", label: "Side cantilever" },
+  { value: "fixed-outer", label: "Fixed outer ring" },
+  { value: "pendant", label: "Pendant" },
+  { value: "wall-mount", label: "Wall mount" },
+  { value: "double-meridian", label: "Double meridian" },
+];
+const STAND_LABEL: Record<StandKind, string> = {
+  "u-yoke": "U-yoke on base",
+  "fork-pedestal": "Fork on pedestal",
+  "c-meridian": "C-meridian",
+  "full-meridian": "Full meridian ring",
+  "pedestal-post": "Pedestal post",
+  "l-arm": "L-arm",
+  hanger: "Hanger",
+  "wall-plate": "Wall plate",
+  legs: "Legs / base socket",
+};
+
+function JointFields({ spec, set, j, model, isAnchor }: { spec: JointSpec; set: (fn: (s: Draft<JointSpec>) => void, key?: string) => void; j: number; model: ResolvedModel; isAnchor?: boolean }) {
+  const jt = model.joints[j];
+  return (
+    <>
+      {!isAnchor && (
+        <>
+          <AngleDial
+            label="Axis angle φ"
+            value={spec.axisAngleInParent}
+            onChange={(v) => set((s) => void (s.axisAngleInParent = v), `phi${j}`)}
+            prov="In-plane angle of this ring's pivot axis, measured in the parent ring's plane from the parent's own pivot axis. 90° = classic orthogonal gimbal."
+            marks={[{ angle: 0, color: "#e0a030", title: "Parent's own pivot axis" }, { angle: 180, color: "#e0a030" }]}
+          />
+          <NumField label="Out-of-plane tilt" value={spec.axisTiltOutOfPlane ?? 0} unit="°" step={1} digits={1} onChange={(v) => set((s) => void (s.axisTiltOutOfPlane = v), `tilt${j}`)} />
+        </>
+      )}
+      <SelectField
+        label="Joint type"
+        value={spec.type}
+        options={[
+          { value: "revolute", label: "Revolute" },
+          { value: "limited", label: "Limited (printed stops)" },
+          { value: "fixed", label: "Fixed" },
+        ]}
+        onChange={(v) =>
+          set((s) => {
+            s.type = v;
+            if (v === "limited" && !s.limits) s.limits = { min: -45, max: 45 };
+          })
+        }
+      />
+      {spec.type === "limited" && spec.limits && (
+        <Row label="Limits" unit="°">
+          <input className="num" type="number" value={spec.limits.min} onChange={(e) => set((s) => void (s.limits!.min = +e.target.value), `lmin${j}`)} />
+          <input className="num" type="number" value={spec.limits.max} onChange={(e) => set((s) => void (s.limits!.max = +e.target.value), `lmax${j}`)} />
+        </Row>
+      )}
+      <SelectField
+        label="Pins"
+        value={spec.pivotCount}
+        options={[
+          { value: "auto", label: `Auto (${jt?.pivotCount ?? "?"})` },
+          { value: 2, label: "Two pins" },
+          { value: 1, label: "One pin (cantilever)" },
+        ]}
+        onChange={(v) => set((s) => void (s.pivotCount = v))}
+        prov={jt ? `${CONFIG_LABEL[jt.config]}. ${jt.pivotSignsLost.map((l) => l.reason).join("; ")}` : undefined}
+      />
+      <SelectField
+        label="Bushing in"
+        value={spec.bushingSide}
+        options={[
+          { value: "child", label: "Child (blind pocket)" },
+          { value: "parent", label: "Parent (through)" },
+          { value: "both", label: "Both (double bushing)" },
+        ]}
+        onChange={(v) => set((s) => void (s.bushingSide = v))}
+      />
+      <SelectField
+        label="Pin retention"
+        value={spec.pinRetention}
+        options={[
+          { value: "captured", label: "Captured (cap + floor)" },
+          { value: "cap", label: "Cap" },
+          { value: "glue", label: "Glue" },
+          { value: "press", label: "Press" },
+        ]}
+        onChange={(v) => set((s) => void (s.pinRetention = v))}
+      />
+      <SelectField
+        label="Thrust"
+        value={spec.thrust}
+        options={[
+          { value: "boss-face", label: "Boss face (bronze on pad)" },
+          { value: "washer", label: "Thrust washer" },
+          { value: "none", label: "None" },
+        ]}
+        onChange={(v) => set((s) => void (s.thrust = v))}
+      />
+      <NumField label="Axial float (total)" value={spec.axialFloat} unit="mm" step={0.05} digits={3} min={0} onChange={(v) => set((s) => void (s.axialFloat = v), `float${j}`)} prov={model.provenance[`joint.${j}.pads`]} />
+      <NumField label="Initial angle" value={spec.initialAngle} unit="°" step={5} digits={1} onChange={(v) => set((s) => void (s.initialAngle = v), `init${j}`)} />
+      <Row label="Detents" unit="°" hint="Rest angles held by 2 x 1 mm magnets, comma separated">
+        <input
+          className="text"
+          type="text"
+          placeholder="e.g. 0, 90"
+          defaultValue={(spec.detents ?? []).join(", ")}
+          onBlur={(e) =>
+            set((s) => {
+              const list = e.target.value
+                .split(/[,\s]+/)
+                .map(Number)
+                .filter((x) => Number.isFinite(x));
+              s.detents = list.length ? list : undefined;
+            })
+          }
+        />
+      </Row>
+      {jt && (
+        <div className="readout">
+          {CONFIG_LABEL[jt.config]} · {jt.pivotCount} pin{jt.pivotCount === 1 ? "" : "s"} · {jt.pin.stockLength ? `${model.hw.d}x${jt.pin.stockLength} mm` : "no stock pin"}
+          {jt.bushingsPerPivot > 1 ? ` · ${jt.bushingsPerPivot} stacked bushings` : ""}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** Coverage track: for each coverage value, does ring i keep its own and its child's pivots? */
+function coverageZones(model: ResolvedModel, i: number, opening: number) {
+  const r = model.rings[i];
+  if (!r) return [];
+  const own = model.joints[i];
+  const ch = model.joints[i + 1];
+  const margin = (r.bossR + model.design.rings[i].arc.endMarginFromBoss) / r.Rmid;
+  const ownAngles = (own?.config === "frame" ? [] : [1, -1]).map((s) => (s > 0 ? 0 : Math.PI));
+  const childBase = ch ? Math.atan2(ch.axisParent[1], ch.axisParent[0]) : null;
+  const childAngles = childBase === null ? [] : [childBase, childBase + Math.PI];
+  const zones: { c: number; status: "ok" | "warn" | "bad" }[] = [];
+  for (let c = 90; c <= 360; c += 3) {
+    const arc: ArcResolved = { full: c >= 360, coverage: c, start: 0, end: 0, openingCenter: opening * DEG, endStyle: "round" };
+    const keptOwn = ownAngles.filter((a) => hasMaterialAt(arc, a, margin)).length;
+    const keptChild = childAngles.filter((a) => hasMaterialAt(arc, a, margin)).length;
+    const bad = (ownAngles.length && keptOwn === 0) || (childAngles.length && keptChild === 0);
+    const warn = keptOwn < ownAngles.length || keptChild < childAngles.length;
+    zones.push({ c, status: bad ? "bad" : warn ? "warn" : "ok" });
+  }
+  return zones;
+}
+
+function RingNode({ ring, i, model, upd, count }: { ring: RingSpec; i: number; model: ResolvedModel; upd: Upd; count: number }) {
+  const r = model.rings[i];
+  const design = useStore((s) => s.design);
+  const selected = useStore((s) => s.selected);
+  const isSel = selected === `ring:${ring.id}`;
+  const setR = (fn: (r: Draft<RingSpec>) => void, key?: string) =>
+    upd((d) => {
+      const x = d.rings.find((q) => q.id === ring.id);
+      if (x) fn(x);
+    }, key);
+  const jt = model.joints[i];
+  const zones = coverageZones(model, i, ring.arc.openingCenter);
+  const isTube = ring.profile.kind === "flat-tube";
+  const innermost = i === count - 1;
+  const badge = (
+    <>
+      {jt && jt.pivotCount === 1 && <span className="badge warn">1-pin</span>}
+      {!r?.arc.full && <span className="badge muted">C {ring.arc.coverage.toFixed(0)}°</span>}
+      <span className="swatch" style={{ background: design.appearance.partColors[ring.id] ?? RING_PALETTE[i % 5] }} />
+    </>
+  );
+  useEffect(() => {
+    if (isSel) document.getElementById(`ring-node-${ring.id}`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [isSel, ring.id]);
+  return (
+    <div className={`ring-node ${isSel ? "selected" : ""}`} id={`ring-node-${ring.id}`}>
+      <Section
+        title={`${i}. ${ring.name}`}
+        badge={badge}
+        defaultOpen={isSel}
+        key={isSel ? "sel" : "nosel"}
+        right={
+          <span className="ring-actions">
+            <button title="Move outward" disabled={i === 0} onClick={() => upd((d) => void d.rings.splice(i - 1, 2, d.rings[i], d.rings[i - 1]))}>
+              ↑
+            </button>
+            <button title="Move inward" disabled={i === count - 1} onClick={() => upd((d) => void d.rings.splice(i, 2, d.rings[i + 1], d.rings[i]))}>
+              ↓
+            </button>
+            <button
+              title="Remove ring"
+              disabled={count <= 1}
+              onClick={() =>
+                upd((d) => {
+                  d.rings.splice(i, 1);
+                  delete d.appearance.partColors[ring.id];
+                })
+              }
+            >
+              ✕
+            </button>
+          </span>
+        }
+      >
+        <TextField label="Name" value={ring.name} onChange={(v) => setR((x) => void (x.name = v), `name${ring.id}`)} />
+        <SelectField label="Profile" value={ring.profile.kind} options={PROFILE_OPTS} onChange={(v) => setR((x) => void (x.profile.kind = v))} />
+        {(ring.profile.kind === "rectangular" || ring.profile.kind === "channel") && (
+          <NumField label="Fillet" value={ring.profile.fillet} unit="mm" step={0.1} digits={2} min={0} onChange={(v) => setR((x) => void (x.profile.fillet = v), `fil${ring.id}`)} />
+        )}
+        {ring.profile.kind === "channel" && (
+          <>
+            <NumField label="Channel width" value={ring.profile.channelWidth} unit="× w" step={0.05} digits={2} min={0.1} max={0.8} onChange={(v) => setR((x) => void (x.profile.channelWidth = v), `cw${ring.id}`)} />
+            <NumField label="Channel depth" value={ring.profile.channelDepth} unit="mm" step={0.1} digits={2} min={0.2} onChange={(v) => setR((x) => void (x.profile.channelDepth = v), `cd${ring.id}`)} />
+          </>
+        )}
+        <AutoField
+          label={isTube ? "Tube diameter" : "Wall (radial)"}
+          value={ring.radialThickness}
+          resolved={r?.t ?? 0}
+          onChange={(v) => setR((x) => void (x.radialThickness = v), `t${ring.id}`)}
+          prov={model.provenance[`ring.${i}.t`]}
+        />
+        <AutoField
+          label="Axial width"
+          value={isTube ? "auto" : ring.axialWidth}
+          resolved={r?.w ?? 0}
+          disabled={isTube}
+          onChange={(v) => setR((x) => void (x.axialWidth = v), `w${ring.id}`)}
+          prov={model.provenance[`ring.${i}.w`]}
+        />
+        <AutoField
+          label={innermost ? "Gap to platform" : "Gap to child"}
+          value={ring.gapToChild}
+          resolved={r?.gapToChild ?? 0}
+          step={0.1}
+          onChange={(v) => setR((x) => void (x.gapToChild = v), `g${ring.id}`)}
+          prov={model.provenance[`ring.${i}.gap`]}
+        />
+        <SelectField label="Material" value={ring.material} options={MATERIAL_OPTS} onChange={(v) => setR((x) => void (x.material = v))} />
+        <Row label="Color">
+          <input type="color" value={design.appearance.partColors[ring.id] ?? "#c8893a"} onChange={(e) => upd((d) => void (d.appearance.partColors[ring.id] = e.target.value), `col${ring.id}`)} />
+        </Row>
+        {r && (
+          <div className="readout">
+            R<sub>o</sub> {r.Ro.toFixed(2)} · R<sub>i</sub> {r.Ri.toFixed(2)} · envelope {r.envelope.toFixed(2)} mm · {r.mass.m.toFixed(1)} g
+            <span className="muted" title={model.provenance[`ring.${i}.Ro`]}>
+              {" "}
+              ⓘ
+            </span>
+          </div>
+        )}
+        {i > 0 && (
+          <Sub title="Joint to parent">
+            <JointFields spec={ring.joint} j={i} model={model} set={(fn, key) => setR((x) => fn(x.joint), key)} />
+          </Sub>
+        )}
+        <Sub title="Arc (C-shape)">
+          <Row label="Coverage" unit="°" prov="360° = full ring. The track shows where pivots would be lost: green keeps all, amber drops to a 1-pin joint, red loses a joint.">
+            <div className="coverage">
+              <div className="zones">
+                {zones.map((z) => (
+                  <span key={z.c} className={z.status} />
+                ))}
+              </div>
+              <input type="range" min={90} max={360} step={1} value={ring.arc.coverage} onChange={(e) => setR((x) => void (x.arc.coverage = +e.target.value), `cov${ring.id}`)} />
+            </div>
+            <span className="val">{ring.arc.coverage}</span>
+          </Row>
+          {ring.arc.coverage < 360 && (
+            <>
+              <AngleDial
+                label="Opening center"
+                value={ring.arc.openingCenter}
+                onChange={(v) => setR((x) => void (x.arc.openingCenter = v), `open${ring.id}`)}
+                snaps={openingSnaps(model, i)}
+                marks={pivotMarks(model, i)}
+                prov="Where the gap sits, in the ring's local frame. Snaps to angles midway between pivots."
+              />
+              <SelectField
+                label="End style"
+                value={ring.arc.endStyle}
+                options={[
+                  { value: "round", label: "Rounded" },
+                  { value: "square", label: "Square" },
+                  { value: "chamfer", label: "Chamfered" },
+                  { value: "taper", label: "Tapered" },
+                  { value: "finial", label: "Ball finial" },
+                ]}
+                onChange={(v) => setR((x) => void (x.arc.endStyle = v))}
+              />
+              <NumField label="End margin" value={ring.arc.endMarginFromBoss} unit="mm" step={0.5} digits={1} min={0} onChange={(v) => setR((x) => void (x.arc.endMarginFromBoss = v), `em${ring.id}`)} />
+              <SelectField
+                label="Balance"
+                value={ring.arc.balance}
+                options={[
+                  { value: "natural", label: "Natural (heavy side down)" },
+                  { value: "counterweighted", label: "Counterweighted" },
+                ]}
+                onChange={(v) => setR((x) => void (x.arc.balance = v))}
+                prov={model.provenance[`ring.${i}.counterweight`]}
+              />
+            </>
+          )}
+        </Sub>
+        <Sub title="Decoration">
+          <CheckField
+            label="Window cut-outs"
+            value={!!ring.decoration?.windows.enabled}
+            onChange={(v) =>
+              setR((x) => {
+                if (!x.decoration)
+                  x.decoration = { windows: { enabled: v, count: 4, angularWidth: 30, heightFraction: 0.45 }, minLigament: 1.6, pivotKeepOut: 3 };
+                else x.decoration.windows.enabled = v;
+              })
+            }
+          />
+          {ring.decoration?.windows.enabled && (
+            <>
+              <NumField label="Count" value={ring.decoration.windows.count} step={1} digits={0} min={1} max={24} onChange={(v) => setR((x) => void (x.decoration!.windows.count = Math.round(v)), `wc${ring.id}`)} />
+              <NumField label="Window width" value={ring.decoration.windows.angularWidth} unit="°" step={1} digits={1} min={2} onChange={(v) => setR((x) => void (x.decoration!.windows.angularWidth = v), `ww${ring.id}`)} />
+              <NumField label="Window height" value={ring.decoration.windows.heightFraction} unit="× w" step={0.05} digits={2} min={0.1} max={0.9} onChange={(v) => setR((x) => void (x.decoration!.windows.heightFraction = v), `wh${ring.id}`)} />
+              <NumField label="Min ligament" value={ring.decoration.minLigament} unit="mm" step={0.1} digits={2} onChange={(v) => setR((x) => void (x.decoration!.minLigament = v), `wl${ring.id}`)} />
+              <NumField label="Pivot keep-out" value={ring.decoration.pivotKeepOut} unit="mm" step={0.5} digits={1} onChange={(v) => setR((x) => void (x.decoration!.pivotKeepOut = v), `wk${ring.id}`)} />
+            </>
+          )}
+        </Sub>
+      </Section>
+    </div>
+  );
+}
+
+function pivotAnglesDeg(model: ResolvedModel, i: number) {
+  const out: { a: number; own: boolean }[] = [];
+  const own = model.joints[i];
+  if (own && own.config !== "frame") out.push({ a: 0, own: true }, { a: 180, own: true });
+  const ch = model.joints[i + 1];
+  if (ch) {
+    const b = (Math.atan2(ch.axisParent[1], ch.axisParent[0]) / DEG + 360) % 360;
+    out.push({ a: b, own: false }, { a: (b + 180) % 360, own: false });
+  }
+  return out;
+}
+function pivotMarks(model: ResolvedModel, i: number) {
+  return pivotAnglesDeg(model, i).map((p) => ({ angle: p.a, color: p.own ? "#e0a030" : "#5aa9e6", title: p.own ? "Own pivot" : "Child's pivot" }));
+}
+function openingSnaps(model: ResolvedModel, i: number) {
+  const angs = [...new Set(pivotAnglesDeg(model, i).map((p) => Math.round(p.a * 10) / 10))].sort((a, b) => a - b);
+  const snaps: number[] = [];
+  for (let k = 0; k < angs.length; k++) {
+    const a = angs[k];
+    const b = k + 1 < angs.length ? angs[k + 1] : angs[0] + 360;
+    snaps.push(((a + b) / 2) % 360);
+  }
+  return snaps;
+}
+
+export function LeftPanel() {
+  const design = useStore((s) => s.design);
+  const model = useStore((s) => s.model);
+  const upd = useStore((s) => s.update);
+  const load = useStore((s) => s.load);
+  const d = design;
+  const n = d.rings.length;
+  const standOpts = STAND_OPTIONS[d.anchor.style].map((k) => ({ value: k as StandKind | "auto", label: STAND_LABEL[k] }));
+  const hwMeasured = d.hardware.bushing.measured && d.hardware.pin.measured;
+
+  return (
+    <div className="panel left">
+      <Section title="Presets" defaultOpen={false}>
+        <div className="preset-list">
+          {PRESETS.map((p) => (
+            <button key={p.id} className="preset" onClick={() => load(p.make())} title={p.description}>
+              <b>{p.name}</b>
+              <span>{p.description}</span>
+            </button>
+          ))}
+        </div>
+      </Section>
+
+      <Section title="Layout" defaultOpen>
+        <SelectField
+          label="Sizing"
+          value={d.layout.sizingMode}
+          options={[
+            { value: "inside-out", label: "Inside-out (from platform)" },
+            { value: "outside-in", label: "Outside-in (from diameter)" },
+          ]}
+          onChange={(v) =>
+            upd((x) => {
+              x.layout.sizingMode = v;
+              if (v === "outside-in" && x.layout.outerDiameter === "auto") x.layout.outerDiameter = Math.round(model.outerDiameter);
+            })
+          }
+        />
+        <AutoField
+          label="Outer diameter"
+          value={d.layout.sizingMode === "outside-in" ? d.layout.outerDiameter : "auto"}
+          resolved={model.outerDiameter}
+          step={1}
+          disabled={d.layout.sizingMode === "inside-out"}
+          onChange={(v) => upd((x) => void (x.layout.outerDiameter = v), "od")}
+          prov={model.provenance["layout.outerDiameter"]}
+        />
+        <NumField label="Running gap" value={d.layout.defaultRadialGap} unit="mm" step={0.1} digits={2} min={0} onChange={(v) => upd((x) => void (x.layout.defaultRadialGap = v), "gap")} prov={`Default gap between nested rings. ${d.process.name}: ${d.process.gapRange[0]}–${d.process.gapRange[1]} mm.`} />
+        <AutoField label="Center height" value={d.layout.centerHeight} resolved={model.centerHeight} step={1} onChange={(v) => upd((x) => void (x.layout.centerHeight = v), "ch")} prov={model.provenance["layout.centerHeight"]} />
+      </Section>
+
+      <Section
+        title={`Rings (${n})`}
+        defaultOpen
+        right={
+          <button
+            className="add"
+            disabled={n >= MAX_RINGS}
+            title={n >= MAX_RINGS ? "Maximum 5 rings (LIM-01)" : "Add an inner ring"}
+            onClick={() =>
+              upd((x) => {
+                const r = defaultRing(x.rings.length);
+                x.rings.push(r);
+                x.appearance.partColors[r.id] = RING_PALETTE[(x.rings.length - 1) % RING_PALETTE.length];
+              })
+            }
+          >
+            + ring
+          </button>
+        }
+      >
+        {d.rings.map((r, i) => (
+          <RingNode key={r.id} ring={r} i={i} model={model} upd={upd} count={n} />
+        ))}
+      </Section>
+
+      <Section title="Platform">
+        <NumField label="Ball diameter" value={d.platform.ballDiameter} unit="mm" step={0.1} digits={2} onChange={(v) => upd((x) => void (x.platform.ballDiameter = v), "bd")} />
+        <NumField label="Ball max diameter" value={d.platform.ballMaxDiameter} unit="mm" step={0.1} digits={2} onChange={(v) => upd((x) => void (x.platform.ballMaxDiameter = v), "bmd")} prov="40+ balls run 40.0–40.6 mm; the seat and envelope are designed to the max plus clearance." />
+        <NumField label="Ball clearance" value={d.platform.ballClearance} unit="mm" step={0.05} digits={2} onChange={(v) => upd((x) => void (x.platform.ballClearance = v), "bc")} />
+        <NumField label="Ball mass" value={d.platform.ballMass} unit="g" step={0.1} digits={2} onChange={(v) => upd((x) => void (x.platform.ballMass = v), "bm")} />
+        <SelectField
+          label="Placement"
+          value={d.platform.placement}
+          options={[
+            { value: "ball-centered", label: "Ball-centered" },
+            { value: "seat-centered", label: "Seat-centered" },
+          ]}
+          onChange={(v) => upd((x) => void (x.platform.placement = v))}
+        />
+        <SelectField
+          label="Seat"
+          value={d.platform.seat}
+          options={[
+            { value: "ring", label: "Ring seat" },
+            { value: "cup", label: "Cup" },
+            { value: "tripod", label: "Tripod prongs" },
+            { value: "caged", label: "Caged" },
+          ]}
+          onChange={(v) => upd((x) => void (x.platform.seat = v))}
+        />
+        <NumField label="Contact angle" value={d.platform.seatContactAngle} unit="°" step={1} digits={1} min={5} max={85} onChange={(v) => upd((x) => void (x.platform.seatContactAngle = v), "sca")} prov={model.provenance["platform.retention"]} />
+        <SelectField
+          label="Mount"
+          value={d.platform.mount}
+          options={[
+            { value: "spokes-to-inner-ring", label: "Spokes to innermost ring" },
+            { value: "joint", label: "Own joint" },
+            { value: "stem", label: "Stem" },
+          ]}
+          onChange={(v) => upd((x) => void (x.platform.mount = v))}
+        />
+        {d.platform.mount === "spokes-to-inner-ring" && (
+          <>
+            <NumField label="Spokes" value={d.platform.spokeCount} step={1} digits={0} min={2} max={4} onChange={(v) => upd((x) => void (x.platform.spokeCount = Math.round(v)), "sc")} />
+            <NumField label="Spoke width" value={d.platform.spokeWidth} unit="mm" step={0.5} digits={1} min={1.5} onChange={(v) => upd((x) => void (x.platform.spokeWidth = v), "sw")} />
+          </>
+        )}
+        <Sub title="Self-leveling ballast">
+          <CheckField label="Ballast pocket" value={d.platform.ballast.enabled} onChange={(v) => upd((x) => void (x.platform.ballast.enabled = v))} />
+          {d.platform.ballast.enabled && (
+            <>
+              <AutoField label="Ballast mass" value={d.platform.ballast.mass} resolved={model.platform.ballast.mass} unit="g" onChange={(v) => upd((x) => void (x.platform.ballast.mass = v), "bmass")} prov={model.provenance["platform.ballastSolve"] ?? model.provenance["platform.ballast"]} />
+              <AutoField label="Offset below center" value={d.platform.ballast.offsetBelowCenter} resolved={model.platform.ballast.offsetBelowCenter} onChange={(v) => upd((x) => void (x.platform.ballast.offsetBelowCenter = v), "boff")} />
+              <NumField label="Target period" value={d.platform.ballast.targetPeriod} unit="s" step={0.05} digits={2} min={0.3} onChange={(v) => upd((x) => void (x.platform.ballast.targetPeriod = v), "tp")} />
+            </>
+          )}
+        </Sub>
+        {d.platform.mount === "joint" && (
+          <Sub title="Platform joint">
+            <JointFields spec={d.platform.joint} j={n} model={model} set={(fn, key) => upd((x) => fn(x.platform.joint), key)} />
+          </Sub>
+        )}
+        <SelectField label="Material" value={d.platform.material} options={MATERIAL_OPTS} onChange={(v) => upd((x) => void (x.platform.material = v))} />
+      </Section>
+
+      <Section title="Anchor and stand">
+        <SelectField
+          label="Anchor style"
+          value={d.anchor.style}
+          options={ANCHOR_OPTS}
+          onChange={(v) =>
+            upd((x) => {
+              x.anchor.style = v;
+              x.stand.kind = "auto";
+              if (v === "tilted-axis" && x.anchor.tilt === 0) x.anchor.tilt = 23.4;
+              if (v !== "tilted-axis") x.anchor.tilt = 0;
+              x.anchor.joint.type = v === "fixed-outer" ? "fixed" : x.anchor.joint.type === "fixed" ? "revolute" : x.anchor.joint.type;
+              if (v === "bottom-spindle" || v === "pendant") x.anchor.joint.thrust = "washer";
+            })
+          }
+        />
+        <NumField label="Axis azimuth" value={d.anchor.axisAngle} unit="°" step={5} digits={1} onChange={(v) => upd((x) => void (x.anchor.axisAngle = v), "aa")} />
+        <NumField label="Axis tilt" value={d.anchor.tilt} unit="°" step={0.5} digits={1} onChange={(v) => upd((x) => void (x.anchor.tilt = v), "at")} />
+        <CheckField label="Stacked bushings" value={d.anchor.stackedBushings} onChange={(v) => upd((x) => void (x.anchor.stackedBushings = v))} prov="The stand pivots carry the whole sculpture; two bushings per pivot in the stand. Forced on single-pivot anchors." />
+        <SelectField label="Stand" value={d.stand.kind} options={[{ value: "auto", label: `Auto (${STAND_LABEL[model.stand.kind]})` }, ...standOpts]} onChange={(v) => upd((x) => void (x.stand.kind = v))} />
+        <AutoField label="Stand gap" value={d.stand.standGap} resolved={model.stand.gap} onChange={(v) => upd((x) => void (x.stand.standGap = v), "sg")} prov={model.provenance["stand.inner"]} />
+        <AutoField label="Arm thickness" value={d.stand.armThickness} resolved={model.stand.armThickness} onChange={(v) => upd((x) => void (x.stand.armThickness = v), "sat")} prov={model.provenance["stand.armThickness"]} />
+        <AutoField label="Arm width" value={d.stand.armWidth} resolved={model.stand.armWidth} onChange={(v) => upd((x) => void (x.stand.armWidth = v), "saw")} />
+        {(model.stand.kind === "c-meridian") && <NumField label="Meridian arc" value={d.stand.meridianArc} unit="°" step={5} digits={0} min={180} max={330} onChange={(v) => upd((x) => void (x.stand.meridianArc = v), "ma")} />}
+        <AutoField label="Pedestal / neck" value={d.stand.pedestalHeight} resolved={model.stand.pedestalHeight} onChange={(v) => upd((x) => void (x.stand.pedestalHeight = v), "ph")} />
+        <Sub title="Base">
+          <SelectField
+            label="Shape"
+            value={d.stand.base.shape}
+            options={[
+              { value: "round", label: "Round" },
+              { value: "square", label: "Square" },
+              { value: "hexagon", label: "Hexagon" },
+            ]}
+            onChange={(v) => upd((x) => void (x.stand.base.shape = v))}
+          />
+          <AutoField label="Diameter" value={d.stand.base.diameter} resolved={(model.stand.base?.radius ?? 0) * 2} step={1} onChange={(v) => upd((x) => void (x.stand.base.diameter = v), "bdia")} />
+          <NumField label="Height" value={d.stand.base.height} unit="mm" step={1} digits={1} onChange={(v) => upd((x) => void (x.stand.base.height = v), "bh")} />
+          <CheckField label="Felt-pad recesses" value={d.stand.base.feetRecesses} onChange={(v) => upd((x) => void (x.stand.base.feetRecesses = v))} />
+          <CheckField label="Ballast cavity" value={d.stand.base.ballastCavity} onChange={(v) => upd((x) => void (x.stand.base.ballastCavity = v))} />
+          <TextField label="Nameplate" value={d.stand.base.nameplate} onChange={(v) => upd((x) => void (x.stand.base.nameplate = v), "np")} placeholder="engraved text" />
+          <CheckField label="Rotating base" value={d.stand.rotatingBase} onChange={(v) => upd((x) => void (x.stand.rotatingBase = v))} />
+        </Sub>
+        <SelectField label="Material" value={d.stand.material} options={MATERIAL_OPTS} onChange={(v) => upd((x) => void (x.stand.material = v))} />
+        <Sub title="Stand pivot joint">
+          <JointFields isAnchor spec={d.anchor.joint} j={0} model={model} set={(fn, key) => upd((x) => fn(x.anchor.joint), key)} />
+        </Sub>
+      </Section>
+
+      <Section title="Hardware" badge={!hwMeasured ? <span className="badge warn">measure</span> : undefined}>
+        {!hwMeasured && <div className="note warn">Enter measured bushing and pin dimensions before export. Supplier tolerances are a starting point.</div>}
+        <Sub title="Bushing">
+          <SelectField
+            label="Library"
+            value={HARDWARE_LIBRARY.bushings.some((b) => b.id === d.hardware.bushing.id) ? d.hardware.bushing.id : "custom"}
+            options={[...HARDWARE_LIBRARY.bushings.map((b) => ({ value: b.id, label: b.label })), { value: "custom", label: "Custom" }]}
+            onChange={(id) => {
+              const b = HARDWARE_LIBRARY.bushings.find((x) => x.id === id);
+              if (b) upd((x) => void (x.hardware.bushing = structuredClone(b)));
+            }}
+          />
+          <TolField label="Bore" value={d.hardware.bushing.bore} onChange={(t) => upd((x) => void ((x.hardware.bushing.bore = t), (x.hardware.bushing.id = "custom")), "bbore")} />
+          <TolField label="OD" value={d.hardware.bushing.od} onChange={(t) => upd((x) => void ((x.hardware.bushing.od = t), (x.hardware.bushing.id = "custom")), "bod")} />
+          <TolField label="Length" value={d.hardware.bushing.length} onChange={(t) => upd((x) => void ((x.hardware.bushing.length = t), (x.hardware.bushing.id = "custom")), "blen")} />
+          <SelectField
+            label="Material"
+            value={d.hardware.bushing.material}
+            options={[
+              { value: "sintered-bronze", label: "Sintered bronze" },
+              { value: "brass", label: "Brass" },
+              { value: "PTFE", label: "PTFE" },
+              { value: "other", label: "Other" },
+            ]}
+            onChange={(v) => upd((x) => void (x.hardware.bushing.material = v))}
+          />
+          <CheckField label="Values measured" value={d.hardware.bushing.measured} onChange={(v) => upd((x) => void (x.hardware.bushing.measured = v))} />
+          <NumField label="Unit cost" value={d.hardware.bushing.unitCost ?? 0} unit="$" step={0.05} digits={2} onChange={(v) => upd((x) => void (x.hardware.bushing.unitCost = v), "bcost")} />
+          <TextField label="Supplier URL" value={d.hardware.bushing.supplierUrl ?? ""} onChange={(v) => upd((x) => void (x.hardware.bushing.supplierUrl = v || undefined), "burl")} />
+        </Sub>
+        <Sub title="Pin">
+          <SelectField
+            label="Library"
+            value={HARDWARE_LIBRARY.pins.some((b) => b.id === d.hardware.pin.id) ? d.hardware.pin.id : "custom"}
+            options={[...HARDWARE_LIBRARY.pins.map((b) => ({ value: b.id, label: b.label })), { value: "custom", label: "Custom" }]}
+            onChange={(id) => {
+              const b = HARDWARE_LIBRARY.pins.find((x) => x.id === id);
+              if (b) upd((x) => void (x.hardware.pin = structuredClone(b)));
+            }}
+          />
+          <TolField label="Diameter" value={d.hardware.pin.diameter} onChange={(t) => upd((x) => void ((x.hardware.pin.diameter = t), (x.hardware.pin.id = "custom")), "pdia")} />
+          <Row label="Stock lengths" unit="mm">
+            <input
+              className="text"
+              type="text"
+              key={d.hardware.pin.availableLengths.join(",")}
+              defaultValue={d.hardware.pin.availableLengths.join(", ")}
+              onBlur={(e) =>
+                upd((x) => {
+                  const list = e.target.value
+                    .split(/[,\s]+/)
+                    .map(Number)
+                    .filter((q) => q > 0);
+                  if (list.length) x.hardware.pin.availableLengths = [...new Set(list)].sort((a, b) => a - b);
+                })
+              }
+            />
+          </Row>
+          <SelectField
+            label="Material"
+            value={d.hardware.pin.material}
+            options={[
+              { value: "304-ss", label: "304 stainless" },
+              { value: "316-ss", label: "316 stainless" },
+              { value: "hardened-steel", label: "Hardened steel" },
+              { value: "brass", label: "Brass" },
+              { value: "other", label: "Other" },
+            ]}
+            onChange={(v) => upd((x) => void (x.hardware.pin.material = v))}
+          />
+          <CheckField label="Values measured" value={d.hardware.pin.measured} onChange={(v) => upd((x) => void (x.hardware.pin.measured = v))} />
+          <NumField label="Unit cost" value={d.hardware.pin.unitCost ?? 0} unit="$" step={0.05} digits={2} onChange={(v) => upd((x) => void (x.hardware.pin.unitCost = v), "pcost")} />
+        </Sub>
+        <Sub title="Thrust washer">
+          <SelectField
+            label="Library"
+            value={d.hardware.washer.id}
+            options={HARDWARE_LIBRARY.washers.map((w) => ({ value: w.id, label: w.label }))}
+            onChange={(id) => {
+              const w = HARDWARE_LIBRARY.washers.find((x) => x.id === id);
+              if (w) upd((x) => void (x.hardware.washer = structuredClone(w)));
+            }}
+          />
+          <NumField label="ID" value={d.hardware.washer.id_} unit="mm" step={0.1} digits={2} onChange={(v) => upd((x) => void (x.hardware.washer.id_ = v), "wid")} />
+          <NumField label="OD" value={d.hardware.washer.od} unit="mm" step={0.1} digits={2} onChange={(v) => upd((x) => void (x.hardware.washer.od = v), "wod")} />
+          <TolField label="Thickness" value={d.hardware.washer.thickness} onChange={(t) => upd((x) => void (x.hardware.washer.thickness = t), "wt")} />
+        </Sub>
+        <Sub title="Ballast and finishing">
+          <SelectField
+            label="Ballast"
+            value={d.hardware.ballast.kind}
+            options={[
+              { value: "steel-balls", label: "Steel balls (BB)" },
+              { value: "m3-nuts", label: "M3 nuts" },
+              { value: "lead-shot", label: "Lead shot" },
+              { value: "dense-infill", label: "100% infill region" },
+            ]}
+            onChange={(v) =>
+              upd((x) => {
+                x.hardware.ballast.kind = v;
+                x.hardware.ballast.density = v === "lead-shot" ? 11.3 : 7.85;
+                x.hardware.ballast.packing = v === "m3-nuts" ? 0.45 : v === "dense-infill" ? 1 : 0.6;
+              })
+            }
+          />
+          <CheckField label="Ream after pressing" value={d.hardware.ream.enabled} onChange={(v) => upd((x) => void (x.hardware.ream.enabled = v))} prov="Plan to ream every bushing after pressing; FIT-01 then uses the ream range." />
+          {d.hardware.ream.enabled && (
+            <Row label="Ream range" unit="mm">
+              <input className="num" type="number" step={0.001} value={d.hardware.ream.min} onChange={(e) => upd((x) => void (x.hardware.ream.min = +e.target.value), "rmin")} />
+              <input className="num" type="number" step={0.001} value={d.hardware.ream.max} onChange={(e) => upd((x) => void (x.hardware.ream.max = +e.target.value), "rmax")} />
+            </Row>
+          )}
+        </Sub>
+      </Section>
+
+      <Section title="Process">
+        <SelectField
+          label="Profile"
+          value={PROCESS_PROFILES.some((p) => p.id === d.process.id) ? d.process.id : "custom"}
+          options={[...PROCESS_PROFILES.map((p) => ({ value: p.id, label: p.name })), { value: "custom", label: "Custom" }]}
+          onChange={(id) => {
+            const p = PROCESS_PROFILES.find((x) => x.id === id);
+            if (p)
+              upd((x) => {
+                const cal = x.process.calibration;
+                x.process = structuredClone(p);
+                if (cal) x.process.calibration = cal;
+              });
+          }}
+        />
+        <NumField label="Hole compensation" value={d.process.holeCompXY} unit="mm" step={0.01} digits={3} onChange={(v) => upd((x) => void (x.process.holeCompXY = v), "hc")} prov="Added to every modeled hole diameter in process-compensated geometry." />
+        <NumField label="Hole tolerance ±" value={d.process.holeTol} unit="mm" step={0.005} digits={3} onChange={(v) => upd((x) => void (x.process.holeTol = v), "ht")} />
+        <NumField label="Face tolerance ±" value={d.process.surfaceTol} unit="mm" step={0.005} digits={3} onChange={(v) => upd((x) => void (x.process.surfaceTol = v), "st")} />
+        <NumField label="Min wall" value={d.process.minWall} unit="mm" step={0.1} digits={2} onChange={(v) => upd((x) => void (x.process.minWall = v), "mw")} />
+        <NumField label="Pocket floor" value={d.process.floorMin} unit="mm" step={0.1} digits={2} onChange={(v) => upd((x) => void (x.process.floorMin = v), "fm")} />
+        <NumField label="Overhang limit" value={d.process.overhangLimit} unit="°" step={1} digits={0} onChange={(v) => upd((x) => void (x.process.overhangLimit = v), "ol")} />
+        <SelectField
+          label="Bushing pocket"
+          value={d.process.pocket.style}
+          options={[
+            { value: "crush-ribs", label: "Crush ribs" },
+            { value: "plain-press", label: "Plain press" },
+            { value: "iso-fit", label: "ISO fit (machined)" },
+          ]}
+          onChange={(v) => upd((x) => void (x.process.pocket.style = v))}
+        />
+        <NumField label="Rib / press interference" value={d.process.pocket.ribInterference} unit="mm" step={0.01} digits={3} onChange={(v) => upd((x) => void (x.process.pocket.ribInterference = v), "ri")} prov="Calibrate with the fit coupon: the best rib row index sets this." />
+        {d.process.pocket.style === "crush-ribs" && (
+          <>
+            <NumField label="Rib count" value={d.process.pocket.ribCount} step={1} digits={0} min={3} max={8} onChange={(v) => upd((x) => void (x.process.pocket.ribCount = Math.round(v)), "rc")} />
+            <NumField label="Rib tip width" value={d.process.pocket.ribTipWidth} unit="mm" step={0.05} digits={2} onChange={(v) => upd((x) => void (x.process.pocket.ribTipWidth = v), "rtw")} />
+          </>
+        )}
+        <NumField label="Bore closure factor" value={d.process.closureFactor} step={0.05} digits={2} onChange={(v) => upd((x) => void (x.process.closureFactor = v), "cf")} prov="Fraction of press interference that closes the bushing bore: 0.3 printed, 0.8 metal. Calibratable." />
+        <Row label="Slip fit" unit="mm">
+          <input className="num" type="number" step={0.01} value={d.process.slipFit[0]} onChange={(e) => upd((x) => void (x.process.slipFit = [+e.target.value, x.process.slipFit[1]]), "sf0")} />
+          <input className="num" type="number" step={0.01} value={d.process.slipFit[1]} onChange={(e) => upd((x) => void (x.process.slipFit = [x.process.slipFit[0], +e.target.value]), "sf1")} />
+        </Row>
+        <Row label="Build volume" unit="mm">
+          {(["x", "y", "z"] as const).map((k) => (
+            <input key={k} className="num" type="number" value={d.process.buildVolume[k]} onChange={(e) => upd((x) => void (x.process.buildVolume[k] = +e.target.value), `bv${k}`)} />
+          ))}
+        </Row>
+      </Section>
+
+      <Section title="Simulation">
+        <NumField label="μ pin in bushing" value={d.simulation.muRadial} step={0.01} digits={3} onChange={(v) => upd((x) => void (x.simulation.muRadial = v), "mur")} />
+        <NumField label="μ thrust face" value={d.simulation.muThrust} step={0.01} digits={3} onChange={(v) => upd((x) => void (x.simulation.muThrust = v), "mut")} />
+        <NumField label="Expected max tilt" value={d.simulation.expectedMaxTilt} unit="°" step={1} digits={0} onChange={(v) => upd((x) => void (x.simulation.expectedMaxTilt = v), "emt")} />
+        <NumField label="Shock factor" value={d.simulation.shockFactor} unit="×" step={0.5} digits={1} onChange={(v) => upd((x) => void (x.simulation.shockFactor = v), "sf")} />
+      </Section>
+
+      <Section title="Appearance">
+        {(["stand", "platform", "ball"] as const).map((k) => (
+          <Row key={k} label={k[0].toUpperCase() + k.slice(1)}>
+            <input type="color" value={d.appearance.partColors[k] ?? "#888888"} onChange={(e) => upd((x) => void (x.appearance.partColors[k] = e.target.value), `col-${k}`)} />
+          </Row>
+        ))}
+        <div className="note">Ring colors are set on each ring. AMS slot mapping is exported with the 3MF plates (milestone 3).</div>
+      </Section>
+    </div>
+  );
+}

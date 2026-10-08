@@ -205,6 +205,7 @@ export interface StandResolved {
   armWidth: number;
   gap: number;
   centerHeight: number;
+  pedestalHeight: number;
   base: { shape: string; radius: number; height: number } | null;
   primitives: StandPrimitive[];
   mass: MassProps; // world frame relative to base origin

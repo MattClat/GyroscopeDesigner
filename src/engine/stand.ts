@@ -82,6 +82,7 @@ export function resolveStand(inp: StandInput): StandResolved {
   let centerHeight = 0;
   let span = 20;
   let hasBase = true;
+  let pedestal = 0;
   const barT = 8;
 
   switch (kind) {
@@ -100,6 +101,7 @@ export function resolveStand(inp: StandInput): StandResolved {
             : 10;
       const neckTop = zBar - barT;
       cyl("Neck", [0, 0, neckTop - neck / 2], kind === "fork-pedestal" ? 7 : 9, neck);
+      pedestal = neck;
       centerHeight = baseH + neck + barT + inp.E0 + g;
       span = Rsi + ta;
       break;
@@ -129,6 +131,7 @@ export function resolveStand(inp: StandInput): StandResolved {
       const neck = spec.pedestalHeight !== "auto" ? (spec.pedestalHeight as number) : 15;
       const bottom = -(Rsi + ta);
       cyl("Neck", [0, 0, bottom - neck / 2 + 1], 7, neck + 2);
+      pedestal = neck;
       centerHeight = baseH + neck + Rsi + ta;
       span = (Rsi + ta) * 0.7;
       break;
@@ -139,6 +142,7 @@ export function resolveStand(inp: StandInput): StandResolved {
       const postH = spec.pedestalHeight !== "auto" ? (spec.pedestalHeight as number) : auto;
       cyl("Bushing housing", [0, 0, -Rsi - ta / 2], wa / 2, ta);
       cyl("Post", [0, 0, postTop - postH / 2], Math.max(5, wa / 2 - 1), postH);
+      pedestal = postH;
       centerHeight = baseH + postH + Rsi + ta;
       span = wa;
       break;
@@ -264,6 +268,7 @@ export function resolveStand(inp: StandInput): StandResolved {
     armWidth: wa,
     gap: g,
     centerHeight,
+    pedestalHeight: pedestal,
     base,
     primitives: prims,
     mass,
