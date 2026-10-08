@@ -124,6 +124,7 @@ export function overallDimensions(m: ResolvedModel, anglesDeg?: number[], satAng
     [pl.plate.z0, pl.plate.r],
     [pl.seat.z1, pl.seat.outerR],
     ...(pl.pocket ? [[pl.pocket.z0, pl.pocket.r + pl.pocket.wall] as [number, number]] : []),
+    ...(pl.topSeat ? [[pl.topSeat.plate.z0, pl.topSeat.plate.r], [pl.topSeat.plate.z1, pl.topSeat.plate.r]] as [number, number][] : []),
   ] as [number, number][])
     for (const q of circle(scale(pl.up, z), pl.up, r, 16)) grow(box, lift(mulMV(Rp, q)));
 

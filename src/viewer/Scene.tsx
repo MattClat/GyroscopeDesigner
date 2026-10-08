@@ -148,18 +148,22 @@ function buildParts(m: ResolvedModel) {
         kind: "printed",
         color: pc,
         partId: "platform",
-        ...(pc0.part === "cap" ? { explodeDir: u } : {}),
+        ...(pc0.part === "top" ? { explodeDir: u } : {}),
       }),
     );
   else pb.push({ key: "seat", geometry: axialCylinder(u, pl.seat.z0, pl.seat.z1, pl.seat.outerR, pl.seat.innerR), kind: "printed", color: pc, partId: "platform" });
   pb.push({ key: "plate", geometry: axialCylinder(u, pl.plate.z0, pl.plate.z1, pl.plate.r), kind: "printed", color: pc, partId: "platform" });
+  if (pl.topSeat) {
+    const tp = pl.topSeat.plate;
+    pb.push({ key: "top-plate", geometry: axialCylinder(u, tp.z0, tp.z1, tp.r), kind: "printed", color: pc, partId: "platform", explodeDir: u });
+  }
   if (pl.pocket) {
     pb.push({ key: "pocket", geometry: axialCylinder(u, pl.pocket.z0, pl.pocket.z1, pl.pocket.r + pl.pocket.wall, pl.pocket.r), kind: "printed", color: pc, partId: "platform" });
     pb.push({ key: "pocket-cover", geometry: axialCylinder(u, pl.pocket.z0, pl.pocket.z0 + 1, pl.pocket.r + pl.pocket.wall), kind: "printed", color: pc, partId: "platform" });
     if (pl.ballast.mass > 0.05) pb.push({ key: "ballast", geometry: axialCylinder(u, pl.pocket.z0 + 1, pl.pocket.z1 - 0.3, pl.pocket.r - 0.3), kind: "ballast", color: "#3b3f45", partId: "platform" });
   }
   [...pl.prongs, ...pl.spokes, ...pl.arms].forEach((s, i) =>
-    pb.push({ key: `rod${i}`, geometry: cylinderBetween(s.from, s.to, s.r, 0, 16), kind: "printed", color: pc, partId: "platform" }),
+    pb.push({ key: `rod${i}`, geometry: cylinderBetween(s.from, s.to, s.r, 0, 16), kind: "printed", color: pc, partId: "platform", ...(s.top ? { explodeDir: u } : {}) }),
   );
   if (design.platform.mount === "joint") {
     for (const pv of m.joints[m.rings.length].pivots)

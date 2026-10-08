@@ -196,49 +196,17 @@ function sphereZone(r0: number, r1: number, th0: number, th1: number, zb: number
   return (shell.intersect(wedge) as Shape3D).translate(0, 0, zb);
 }
 
-/**
- * Cup seat solids in the platform's up-frame: the bottom cup (with its bands, for a double cup) and the
- * separate ball cap. Bands are cut from a whole zone with oversized windows and the tabs' glue gap is cut
- * with an oversized cutter, so no two faces of a boolean coincide.
- */
-export function cupSolids(cs: CupShell, zb: number, warn?: (msg: string) => void): { cup: Shape3D; cap: Shape3D | null } {
-  const { Rd, t, beta, top } = cs;
-  const thTop = Math.PI - beta;
-  const expect = (part: ShellPiece["part"]) => cs.pieces.filter((p) => p.part === part).reduce((a, p) => a + shellPieceVolume(p, zb).volume, 0);
-  const check = (s: Shape3D, part: ShellPiece["part"], label: string, overlap = 0) => {
+/** Cup seat solids in the platform's up-frame: the bottom cup and, for a double cup, the top cup. */
+export function cupSolids(cs: CupShell, zb: number, warn?: (msg: string) => void): { cup: Shape3D; top: Shape3D | null } {
+  const make = (p: ShellPiece) => {
+    const s = sphereZone(p.pts[0][0], p.pts[1][0], p.pts[0][1], p.pts[2][1], zb, p.phi);
     const v = safeVolume(s);
-    const e = expect(part) - overlap;
-    if (!(v > 0) || Math.abs(v - e) > 0.03 * e) warn?.(`${label}: volume ${v.toFixed(0)} mm³, expected about ${e.toFixed(0)} mm³.`);
+    const e = shellPieceVolume(p, zb).volume;
+    if (!(v > 0) || Math.abs(v - e) > 0.03 * e) warn?.(`${p.name}: volume ${v.toFixed(0)} mm³, expected about ${e.toFixed(0)} mm³.`);
+    return s;
   };
-  if (!top) {
-    const cup = sphereZone(Rd, Rd + t, 0, beta, zb, null);
-    check(cup, "platform", "Cup seat");
-    return { cup, cap: null };
-  }
-  let cup = sphereZone(Rd, Rd + t, 0, thTop, zb, null);
-  const bands = [...cs.bands].sort((a, b) => a - b);
-  bands.forEach((b, i) => {
-    const next = i + 1 < bands.length ? bands[i + 1] : bands[0] + 2 * Math.PI;
-    cup = cup.cut(sphereZone(Rd - 1, Rd + t + 1, beta, thTop + 2 * DEG, zb, [b + cs.bandHalf, next - cs.bandHalf]));
-  });
-  check(cup, "platform", "Bottom cup");
-  let cap = sphereZone(Rd, Rd + t, thTop, Math.PI, zb, null);
-  const tabs = cs.pieces.filter((x) => x.name === "tab");
-  let overlap = 0;
-  for (const p of tabs) {
-    // tab = block over the cap rim, less the glue gap where it laps over the band
-    const [rIn, a0] = p.pts[0];
-    const rOut = p.pts[1][0];
-    const a1 = p.pts[2][1];
-    const [rEmbed, aStep] = p.pts[4];
-    let tab = sphereZone(rEmbed, rOut, a0, a1, zb, p.phi!);
-    tab = tab.cut(sphereZone(rEmbed - 1, rIn, a0 - 2 * DEG, aStep, zb, [p.phi![0] - 2 * DEG, p.phi![1] + 2 * DEG]));
-    cap = cap.fuse(tab);
-    // the tab's root is buried in the cap wall
-    overlap += ((p.phi![1] - p.phi![0]) / 3) * ((Rd + t) ** 3 - rEmbed ** 3) * (Math.cos(aStep) - Math.cos(a1));
-  }
-  check(cap, "cap", "Ball cap", overlap);
-  return { cup, cap };
+  const topPiece = cs.pieces.find((p) => p.part === "top");
+  return { cup: make(cs.pieces[0]), top: topPiece ? make(topPiece) : null };
 }
 
 /** Ring body in its own frame: revolved profile (full or C arc, round ends, windows) or crescent prism. */
@@ -437,11 +405,11 @@ export function buildCad(m: ResolvedModel, opts: BuildOptions): CadPart[] {
     const up: Vec3 = [0, 0, 1];
     const seg = (z0: number, z1: number, r: number, ri = 0) => (ri > 0 ? tubeSeg(up, z0, z1, r, ri) : cylSeg(up, z0, z1, r));
     let core: Shape3D = seg(pl.plate.z0, pl.plate.z1, pl.plate.r)!;
-    let ballCap: Shape3D | null = null;
+    let topCup: Shape3D | null = null;
     if (pl.cupShell) {
-      const { cup, cap } = cupSolids(pl.cupShell, pl.ballCenter, warn);
+      const { cup, top } = cupSolids(pl.cupShell, pl.ballCenter, warn);
       core = core.fuse(cup);
-      ballCap = cap;
+      if (top && pl.topSeat) topCup = top.fuse(seg(pl.topSeat.plate.z0, pl.topSeat.plate.z1, pl.topSeat.plate.r)!);
     } else core = core.fuse(seg(pl.seat.z0, pl.seat.z1, pl.seat.outerR, pl.seat.innerR)!);
     if (pl.pocket) {
       core = core.fuse(seg(pl.pocket.z0 + 1, pl.pocket.z1, pl.pocket.r + pl.pocket.wall, pl.pocket.r)!);
@@ -449,13 +417,16 @@ export function buildCad(m: ResolvedModel, opts: BuildOptions): CadPart[] {
     const Rp = fromCols(pl.e1, pl.e2, pl.up);
     let platform = applyRotation(core, Rp);
     // rods are already in the body frame
+    let topPart = topCup ? applyRotation(topCup, Rp) : null;
     for (const rod of [...pl.prongs, ...pl.spokes, ...pl.arms]) {
       const c = cylBetween(rod.from, rod.to, rod.r);
-      if (c) platform = platform.fuse(c);
+      if (!c) continue;
+      if (rod.top && topPart) topPart = topPart.fuse(c);
+      else platform = platform.fuse(c);
     }
     parts.set("platform", { key: "platform", name: d.platform.mount === "joint" ? "Platform" : `Platform (print with ${m.rings[N - 1].name})`, color: d.appearance.partColors.platform ?? "#d9d4c7", base: platform, fuse: [], cut: [], after: [], R: X[pl.body].R });
-    if (ballCap)
-      parts.set("platform-cap", { key: "platform-cap", name: "Ball cap", color: d.appearance.partColors.platform ?? "#d9d4c7", base: applyRotation(ballCap, Rp), fuse: [], cut: [], after: [], R: X[pl.body].R });
+    if (topPart)
+      parts.set("platform-top", { key: "platform-top", name: "Top cup", color: d.appearance.partColors.platform ?? "#d9d4c7", base: topPart, fuse: [], cut: [], after: [], R: X[pl.body].R });
     if (pl.pocket) {
       const cover = applyRotation(seg(pl.pocket.z0, pl.pocket.z0 + 1, pl.pocket.r + pl.pocket.wall)!, Rp);
       parts.set("ballast-cover", { key: "ballast-cover", name: "Ballast cover", color: d.appearance.partColors.platform ?? "#d9d4c7", base: cover, fuse: [], cut: [], after: [], R: X[pl.body].R });
@@ -599,7 +570,7 @@ export function printableParts(m: ResolvedModel, parts: CadPart[]): { name: stri
       seen.set("Cap", 1);
     }
     let s = p.shape;
-    if (p.key === "platform" || p.key === "platform-cap" || p.key === "ballast-cover") s = applyRotation(s.clone(), transpose(fromCols(m.platform.e1, m.platform.e2, m.platform.up)));
+    if (p.key === "platform" || p.key === "platform-top" || p.key === "ballast-cover") s = applyRotation(s.clone(), transpose(fromCols(m.platform.e1, m.platform.e2, m.platform.up)));
     res.push({ name: p.name, shape: s });
   }
   return res;

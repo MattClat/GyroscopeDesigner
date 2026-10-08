@@ -34,38 +34,16 @@ const BALLAST_MAX = 60; // g
 export const CUP_WALL = 1.6;
 
 /**
- * Cup walls around the ball. A double cup adds a cap (the same cup turned over) joined to the bottom
- * cup by meridian bands; the cap is its own part with tabs that lap over the band tips for gluing,
- * so the ball goes in before the cap.
+ * Cup walls around the ball. A double cup repeats the cup upside down above the ball (its own part,
+ * with its own plate and spokes), so the ball is captured between the two.
  */
 export function cupShell(Rd: number, betaIn: number, top: boolean): CupShell {
   const t = CUP_WALL;
-  // a double cup keeps at least a 30 deg open band around the equator so the ball shows
-  const beta = top ? Math.min(betaIn, 75 * DEG) : betaIn;
-  const thTop = Math.PI - beta;
-  const bands = top ? [90, 210, 330].map((a) => a * DEG) : [];
-  const bandHalf = 3 / (Rd + t / 2); // 6 mm wide
-  const tabHalf = 3.75 / (Rd + 1.5 * t);
-  const tabDrop = 3.5 / (Rd + t);
-  const tabRise = 3 / (Rd + t);
-  const gap = 0.1;
+  // the two cups of a double cup must not meet at the equator
+  const beta = top ? Math.min(betaIn, 80 * DEG) : betaIn;
   const pieces: ShellPiece[] = [{ name: "cup", part: "platform", phi: null, pts: [[Rd, 0], [Rd + t, 0], [Rd + t, beta], [Rd, beta]] }];
-  if (top) {
-    for (const b of bands)
-      pieces.push({ name: "band", part: "platform", phi: [b - bandHalf, b + bandHalf], pts: [[Rd, beta], [Rd + t, beta], [Rd + t, thTop], [Rd, thTop]] });
-    pieces.push({ name: "cap", part: "cap", phi: null, pts: [[Rd, thTop], [Rd + t, thTop], [Rd + t, Math.PI], [Rd, Math.PI]] });
-    const rIn = Rd + t + gap;
-    const rEmbed = Rd + t - 0.5;
-    const e = 0.5 * DEG;
-    for (const b of bands)
-      pieces.push({
-        name: "tab",
-        part: "cap",
-        phi: [b - tabHalf, b + tabHalf],
-        pts: [[rIn, thTop - tabDrop], [Rd + 2 * t, thTop - tabDrop], [Rd + 2 * t, thTop + tabRise], [rEmbed, thTop + tabRise], [rEmbed, thTop + e], [rIn, thTop + e]],
-      });
-  }
-  return { Rd, t, beta, top, bands, bandHalf, tabHalf, tabDrop, tabRise, gap, pieces };
+  if (top) pieces.push({ name: "top cup", part: "top", phi: null, pts: [[Rd, Math.PI - beta], [Rd + t, Math.PI - beta], [Rd + t, Math.PI], [Rd, Math.PI]] });
+  return { Rd, t, beta, top, pieces };
 }
 
 /** A shell piece's profile as a counter-clockwise (rho, z) polygon, arcs split into short chords. */
@@ -205,9 +183,14 @@ export function resolvePlatform(inp: PlatformInput): PlatformResolved {
       : `Ballast ${ballastMass.toFixed(1)} g (fixed).`;
   }
 
-  // ---- spokes / stem
+  // ---- spokes / stem (and, for a double cup, the same again from the top plate)
   const spokes: PlatformResolved["spokes"] = [];
   const arms: PlatformResolved["arms"] = [];
+  // mirror across the plane through the ball center, normal to up
+  const zMirror = (z: number) => 2 * zb - z;
+  const topSeat: PlatformResolved["topSeat"] = doubleCup ? { plate: { r: plate.r, z0: zMirror(plate.z1), z1: zMirror(plate.z0) } } : null;
+  const seats: { uDir: Vec3; zS: number; top: boolean }[] = [{ uDir: u, zS: plate.z1 - 1, top: false }];
+  if (topSeat) seats.push({ uDir: scale(u, -1), zS: zMirror(plate.z1 - 1), top: true });
   if (inp.ring && spec.mount !== "joint") {
     const ring = inp.ring;
     const Ri = ring.innerAtAxis + 0.6;
@@ -215,43 +198,46 @@ export function resolvePlatform(inp: PlatformInput): PlatformResolved {
     const avoid = (al: number) =>
       ring.avoidAngles.every((p) => Math.abs(wrapPi(al - p)) > (ring.bossR + 6) / Math.max(Ri, 1));
     const ringPlaneParallel = Math.abs(dot(u, EZ)) > 0.9;
-    let candidates: number[];
     const wantStem = spec.mount === "stem";
-    if (ringPlaneParallel) {
-      const n = wantStem ? 1 : Math.max(2, Math.min(4, spec.spokeCount));
-      candidates = Array.from({ length: n }, (_, i) => Math.PI / 2 + (i * 2 * Math.PI) / n);
-      if (!ring.arc.full) {
-        // put spokes on the arc: spread over the solid span
-        const span = ring.arc.end - ring.arc.start;
-        candidates = Array.from({ length: n }, (_, i) => ring.arc.start + (span * (i + 0.5)) / n);
+    for (const seatAt of seats) {
+      let candidates: number[];
+      if (ringPlaneParallel) {
+        const n = wantStem ? 1 : Math.max(2, Math.min(4, spec.spokeCount));
+        candidates = Array.from({ length: n }, (_, i) => Math.PI / 2 + (i * 2 * Math.PI) / n);
+        if (!ring.arc.full) {
+          // put spokes on the arc: spread over the solid span
+          const span = ring.arc.end - ring.arc.start;
+          candidates = Array.from({ length: n }, (_, i) => ring.arc.start + (span * (i + 0.5)) / n);
+        }
+      } else {
+        const down = Math.atan2(-dot(seatAt.uDir, EY), -dot(seatAt.uDir, EX));
+        candidates = wantStem ? [down] : [down - 35 * DEG, down + 35 * DEG];
       }
-    } else {
-      const down = Math.atan2(-dot(u, EY), -dot(u, EX));
-      candidates = wantStem ? [down] : [down - 35 * DEG, down + 35 * DEG];
-    }
-    let ok = candidates.filter((al) => hasMaterialAt(ring.arc, al, margin));
-    ok = ok.map((al) => (avoid(al) ? al : al + 25 * DEG));
-    const stem = wantStem || ok.length < 2;
-    if (stem && ok.length === 0) ok = [candidates[0]];
-    const use = stem ? [ok[0]] : ok;
-    const sr = stem ? Math.max(2.5, spec.spokeWidth / 2 + 1) : spec.spokeWidth / 2;
-    for (const al of use) {
-      const rIn = ring.innerAt ? (ring.innerAt(al) ?? ring.innerAtAxis) + 0.6 : Ri;
-      const P: Vec3 = [rIn * Math.cos(al), rIn * Math.sin(al), 0];
-      const horiz = sub(P, scale(u, dot(P, u)));
-      const dir = len(horiz) > 1e-6 ? norm(horiz) : e1;
-      const S = add(scale(dir, Math.max(plate.r - 1, 2)), scale(u, plate.z1 - 1));
-      spokes.push({ from: S, to: P, r: sr });
+      let ok = candidates.filter((al) => hasMaterialAt(ring.arc, al, margin));
+      ok = ok.map((al) => (avoid(al) ? al : al + 25 * DEG));
+      const stem = wantStem || ok.length < 2;
+      if (stem && ok.length === 0) ok = [candidates[0]];
+      const use = stem ? [ok[0]] : ok;
+      const sr = stem ? Math.max(2.5, spec.spokeWidth / 2 + 1) : spec.spokeWidth / 2;
+      for (const al of use) {
+        const rIn = ring.innerAt ? (ring.innerAt(al) ?? ring.innerAtAxis) + 0.6 : Ri;
+        const P: Vec3 = [rIn * Math.cos(al), rIn * Math.sin(al), 0];
+        const horiz = sub(P, scale(u, dot(P, u)));
+        const dir = len(horiz) > 1e-6 ? norm(horiz) : e1;
+        const S = add(scale(dir, Math.max(plate.r - 1, 2)), scale(u, seatAt.zS));
+        spokes.push({ from: S, to: P, r: sr, ...(seatAt.top ? { top: true } : {}) });
+      }
     }
   }
   if (inp.arm) {
-    for (const s of [1, -1]) {
-      const bossC: Vec3 = [s * (inp.arm.inner + inp.arm.outer) / 2, 0, 0];
-      const horiz = sub(bossC, scale(u, dot(bossC, u)));
-      const dir = len(horiz) > 1e-6 ? norm(horiz) : e1;
-      const S = add(scale(dir, Math.max(plate.r - 1, 2)), scale(u, plate.z1 - 1));
-      arms.push({ from: S, to: [s * inp.arm.inner, 0, 0], r: Math.max(2, spec.spokeWidth / 2 + 0.5) });
-    }
+    for (const seatAt of seats)
+      for (const s of [1, -1]) {
+        const bossC: Vec3 = [s * (inp.arm.inner + inp.arm.outer) / 2, 0, 0];
+        const horiz = sub(bossC, scale(u, dot(bossC, u)));
+        const dir = len(horiz) > 1e-6 ? norm(horiz) : e1;
+        const S = add(scale(dir, Math.max(plate.r - 1, 2)), scale(u, seatAt.zS));
+        arms.push({ from: S, to: [s * inp.arm.inner, 0, 0], r: Math.max(2, spec.spokeWidth / 2 + 0.5), ...(seatAt.top ? { top: true } : {}) });
+      }
   }
 
   // ---- envelope (the ball can be the largest size; spokes / arms belong to the parent ring's space)
@@ -262,6 +248,7 @@ export function resolvePlatform(inp: PlatformInput): PlatformResolved {
     Math.hypot(plate.r, plate.z0),
   ];
   if (pocket) pts.push(Math.hypot(pocket.r + pocket.wall, pocket.z0));
+  if (topSeat) pts.push(Math.hypot(topSeat.plate.r, topSeat.plate.z0), Math.hypot(topSeat.plate.r, topSeat.plate.z1));
   for (const p of prongs) pts.push(len(p.to) + p.r, len(p.from) + p.r);
   for (const pc of shell?.pieces ?? []) for (const [x, z] of shellPolygon(pc, zb)) pts.push(Math.hypot(x, z));
   const envelope = Math.max(...pts);
@@ -285,6 +272,10 @@ export function resolvePlatform(inp: PlatformInput): PlatformResolved {
     }
   } else items.push(part(vol(seat.outerR, seatH, seat.innerR) * dens, seat.outerR, seatH, (seat.z0 + seat.z1) / 2, seat.innerR));
   items.push(part(vol(plate.r, plate.z1 - plate.z0) * dens, plate.r, plate.z1 - plate.z0, (plate.z0 + plate.z1) / 2));
+  if (topSeat) {
+    const tp = topSeat.plate;
+    items.push(part(vol(tp.r, tp.z1 - tp.z0) * dens, tp.r, tp.z1 - tp.z0, (tp.z0 + tp.z1) / 2));
+  }
   if (pocket) {
     const h = pocket.z1 - pocket.z0;
     items.push(part(vol(pocket.r + pocket.wall, h, pocket.r) * dens, pocket.r + pocket.wall, h, (pocket.z0 + pocket.z1) / 2, pocket.r));
@@ -313,6 +304,7 @@ export function resolvePlatform(inp: PlatformInput): PlatformResolved {
     body: inp.body,
     seat,
     cupShell: shell,
+    topSeat,
     plate,
     pocket,
     prongs,

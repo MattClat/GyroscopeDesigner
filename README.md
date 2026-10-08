@@ -117,16 +117,16 @@ Export runs the sweep test first if the design changed and is blocked by unresol
   outside and carries ring 0's bushing inside. The full rings inside do the leveling.
 - **Locked joint:** `type: "fixed"`. It is held at `initialAngle` (shown as "Locked at").
 - **Ball seats:** ring, cup, double cup, tripod prongs, caged.
-  - The *double cup* captures the ball so it stays put upside down (retention 180°, so PHY-02 never
-    fires).
-  - Construction: the bottom cup is joined by three 6 mm meridian bands (at 90°, 210° and 330°) to a
-    separate **Ball cap**, the same cup turned over. The cap's three tabs lap over the band tips with a
-    0.1 mm glue gap.
-  - Assembly: set the ball in, press the cap on, and glue the tabs once the spin checks out.
-  - "Contact angle" becomes "Cup coverage", the polar angle each cup covers from its pole. It is capped
-    at 75° so an open band stays around the equator.
-  - Geometry is in `cupShell()` (`src/engine/platform.ts`). The CAD solids are in `cupSolids()`
-    (`src/cad/build.ts`), exported as the separate part `Ball cap`.
+  - The *double cup* repeats the seat upside down above the ball: a top cup, a plate and spokes to the
+    same ring, mirrored through the ball center. No ballast pocket on top.
+  - The ball is captured, so it stays put upside down (retention 180°, so PHY-02 never fires).
+  - The top seat is its own part, **Top cup**. Set the ball in, then glue the top spoke tips to the
+    ring.
+  - The platform envelope includes the top plate, so the innermost ring grows if it has to. With a
+    ballast pocket below, the pocket usually already sets the size.
+  - Each cup is capped at 80° from its pole so the two never meet.
+  - Geometry is in `cupShell()` and `PlatformResolved.topSeat` (`src/engine/platform.ts`); top-seat
+    spokes and arms are flagged `top`. The CAD solids are in `cupSolids()` (`src/cad/build.ts`).
 
 ---
 
@@ -362,11 +362,11 @@ swing-limit fitting, the Size tab, collapsible panels.
 - **Draw true arcs** (spherical bands, fillets) instead of revolving sampled polygons, so parts open
   cleanly in SolidWorks.
 - **Build spherical shells from `makeSphere`, not from revolved arcs, when booleans follow.**
-  - A revolved arc becomes a generic surface of revolution. Cutting band windows out of one gave volumes
+  - A revolved arc becomes a generic surface of revolution. Cutting windows out of one gave volumes
     off by 20–60 %, and its own mesh disagreed with `measureVolume`.
   - True spheres clipped by a straight-line revolved wedge (cones and planes) were exact. This is
     `sphereZone()`.
-  - Cut with oversized tools (windows 1 mm beyond each wall) so no faces coincide.
+  - Cut with oversized tools (1 mm beyond each wall) so no faces coincide.
 - **Check the exporter against something independent.** Part volumes against the analytic mass model
   and overall size against the assembly's bounding box are both in the tests.
 

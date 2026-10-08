@@ -206,10 +206,14 @@ export function buildCollisionBodies(m: ResolvedModel, step = 1.2): CollisionBod
     { a: at(pl.plate.z0), b: at(pl.plate.z1), r: pl.plate.r },
   ];
   if (pl.pocket) platFeats.push({ a: at(pl.pocket.z0), b: at(pl.pocket.z1), r: pl.pocket.r + pl.pocket.wall });
+  if (pl.topSeat) {
+    // double cup: the seat mirrored above the ball
+    const mz = (z: number) => 2 * pl.ballCenter - z;
+    platFeats.push({ a: at(mz(pl.seat.z1)), b: at(mz(pl.seat.z0)), r: pl.seat.outerR }, { a: at(pl.topSeat.plate.z0), b: at(pl.topSeat.plate.z1), r: pl.topSeat.plate.r });
+  }
   const caps: CylFeature[] = [...pl.prongs, ...pl.arms].map((p) => ({ a: p.from, b: p.to, r: p.r }));
   const ballC = at(pl.ballCenter);
-  // a double cup wraps the ball in its walls (and cap tabs): treat it as one sphere
-  const ballR = pl.cupShell?.top ? pl.ballDesignRadius + 2 * pl.cupShell.t : pl.ballDesignRadius;
+  const ballR = pl.ballDesignRadius;
   const platSdf: Sdf = (p) => {
     let d = len(sub(p, ballC)) - ballR;
     for (const c of platFeats) d = Math.min(d, cylSdf(p, c));

@@ -72,32 +72,28 @@ describe("CAD export", () => {
     for (let i = 0; i < 3; i++) expect(Math.abs(d.size[i] - (mx[i] - mn[i]))).toBeLessThan(0.5);
   }, 120000);
 
-  it("double cup: bottom cup and ball cap build, clear the ball and each other, and export", async () => {
+  it("double cup: the top cup is its own part, and the ball, platform and top cup do not overlap", async () => {
     const d = presetById("moon-axis")!.make();
     d.platform.seat = "double-cup";
     const m = resolve(d);
     const warnings: string[] = [];
     const parts = buildCad(m, { mode: "nominal", pose: "rest", warn: (w) => warnings.push(w) });
     expect(warnings).toEqual([]);
-    const cap = parts.find((p) => p.key === "platform-cap")!;
+    const top = parts.find((p) => p.key === "platform-top")!;
     const plat = parts.find((p) => p.key === "platform")!;
-    expect(cap.name).toBe("Ball cap");
+    expect(top.name).toBe("Top cup");
     const pl = m.platform;
     // both in the platform body's frame: the ball (max size) and the two parts must not overlap
     const up = pl.up;
     const ball = makeSphere(d.platform.ballMaxDiameter / 2).translate(up[0] * pl.ballCenter, up[1] * pl.ballCenter, up[2] * pl.ballCenter);
-    const overlap = (a: Parameters<typeof measureVolume>[0], b: Parameters<typeof measureVolume>[0]) => {
-      try {
-        return measureVolume((a as unknown as { intersect: (o: unknown) => Parameters<typeof measureVolume>[0] }).intersect(b));
-      } catch {
-        return 0;
-      }
-    };
-    expect(overlap(cap.shape, ball.clone())).toBeLessThan(0.5);
+    type S = Parameters<typeof measureVolume>[0];
+    const overlap = (a: S, b: S) => measureVolume((a as unknown as { intersect: (o: unknown) => S }).intersect(b));
+    expect(overlap(top.shape, ball.clone())).toBeLessThan(0.5);
     expect(overlap(plat.shape, ball.clone())).toBeLessThan(0.5);
-    expect(overlap(cap.shape, plat.shape)).toBeLessThan(0.5);
+    expect(overlap(top.shape, plat.shape)).toBeLessThan(0.5);
+    // the top cup mirrors the bottom seat (no ballast pocket): close to the platform without its pocket
+    expect(measureVolume(top.shape)).toBeGreaterThan(0.3 * measureVolume(plat.shape));
     const step = await assemblySTEP(parts).text();
-    expect(step).toContain("Ball cap");
+    expect(step).toContain("Top cup");
   }, 120000);
 });
-

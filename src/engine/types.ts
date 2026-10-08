@@ -182,8 +182,8 @@ export interface ShellPiece {
   pts: [number, number][];
   /** azimuth range about up, from e1 (radians); null = full turn */
   phi: [number, number] | null;
-  /** printed part it belongs to: the platform, or the separate ball cap of a double cup */
-  part: "platform" | "cap";
+  /** printed part it belongs to: the platform, or the top cup of a double cup */
+  part: "platform" | "top";
   name: string;
 }
 
@@ -193,17 +193,17 @@ export interface CupShell {
   t: number;
   /** polar angle each cup covers from its pole (radians) */
   beta: number;
-  /** double cup: a second (cap) cup on top, joined by meridian bands */
+  /** double cup: the cup repeated upside down above the ball */
   top: boolean;
-  /** band azimuth centers and half-width (radians) */
-  bands: number[];
-  bandHalf: number;
-  /** cap tabs lapping over the band tips: half-width, reach below / above the cap rim (radians), glue gap (mm) */
-  tabHalf: number;
-  tabDrop: number;
-  tabRise: number;
-  gap: number;
   pieces: ShellPiece[];
+}
+
+/** Spoke / arm rod; `top` marks the rods of a double cup's top seat */
+export interface Rod {
+  from: Vec3;
+  to: Vec3;
+  r: number;
+  top?: boolean;
 }
 
 export interface PlatformResolved {
@@ -222,11 +222,13 @@ export interface PlatformResolved {
   seat: { innerR: number; outerR: number; z0: number; z1: number };
   /** spherical cup walls (cup / double cup), around the ball center; null for other seats */
   cupShell: CupShell | null;
+  /** double cup: the top seat's plate (along up); its cup is in cupShell, its spokes / arms are flagged `top` */
+  topSeat: { plate: { r: number; z0: number; z1: number } } | null;
   plate: { r: number; z0: number; z1: number };
   pocket: { r: number; z0: number; z1: number; wall: number } | null;
-  prongs: { from: Vec3; to: Vec3; r: number }[];
-  spokes: { from: Vec3; to: Vec3; r: number }[];
-  arms: { from: Vec3; to: Vec3; r: number }[];
+  prongs: Rod[];
+  spokes: Rod[];
+  arms: Rod[];
   ballast: { mass: number; offsetBelowCenter: number; volume: number; auto: boolean; note: string };
   envelope: number;
   mass: MassProps; // in its body frame, without the ball
