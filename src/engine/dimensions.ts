@@ -1,6 +1,7 @@
 // Overall size of the whole sculpture (stand included): a bounding box at a pose, and the room the
 // moving parts need when they spin. World frame: base of the stand at z = 0.
 import { bodyTransforms, chainOf } from "./kinematics";
+import { shellPolygon } from "./platform";
 import type { ResolvedModel, ResolvedRing, StandPrimitive } from "./types";
 import type { Mat3, Vec3 } from "./vec";
 import { add, cross, DEG, mulMM, mulMV, perpendicular, rotX, scale } from "./vec";
@@ -108,6 +109,16 @@ export function overallDimensions(m: ResolvedModel, anglesDeg?: number[], satAng
     const p: Vec3 = [...ballC];
     p[i] += s * pl.ballRadius;
     grow(box, lift(p));
+  }
+  for (const pc of pl.cupShell?.pieces ?? []) {
+    const [a0, a1] = pc.phi ?? [0, 2 * Math.PI];
+    const n = Math.max(2, Math.ceil((a1 - a0) / (5 * DEG)));
+    for (const [rho, z] of shellPolygon(pc, pl.ballCenter, 5))
+      for (let k = 0; k <= n; k++) {
+        const a = a0 + ((a1 - a0) * k) / n;
+        const q = add(add(scale(pl.e1, rho * Math.cos(a)), scale(pl.e2, rho * Math.sin(a))), scale(pl.up, z));
+        grow(box, lift(mulMV(Rp, q)));
+      }
   }
   for (const [z, r] of [
     [pl.plate.z0, pl.plate.r],

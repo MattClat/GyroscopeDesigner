@@ -242,7 +242,7 @@ export const PlatformSpec = z.object({
   ballClearance: num,
   ballMass: num,
   placement: z.enum(["ball-centered", "seat-centered"]),
-  seat: z.enum(["ring", "cup", "tripod", "caged"]),
+  seat: z.enum(["ring", "cup", "double-cup", "tripod", "caged"]),
   /** Contact angle from the bottom of the ball, degrees; equals the tilt at which the ball rolls out. */
   seatContactAngle: num,
   mount: z.enum(["spokes-to-inner-ring", "joint", "stem"]),

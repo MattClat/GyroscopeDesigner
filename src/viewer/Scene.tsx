@@ -10,7 +10,7 @@ import type { ResolvedModel } from "../engine/types";
 import type { Vec3 } from "../engine/vec";
 import { DEG, mulMM, mulMV, rotX, scale } from "../engine/vec";
 import { useStore, type ViewState } from "../store/designStore";
-import { axialCylinder, cupGeometry, cylinderBetween, mat3ToQuat, ringGeometry, standPrimitiveGeometry } from "./geometry";
+import { axialCylinder, cylinderBetween, mat3ToQuat, ringGeometry, shellPieceGeometry, standPrimitiveGeometry } from "./geometry";
 import { useViewerCmd } from "./viewerCmd";
 
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
@@ -140,7 +140,17 @@ function buildParts(m: ResolvedModel) {
   const pb = bodies[pl.body];
   const pc = design.appearance.partColors.platform ?? "#d9d4c7";
   const u = pl.up;
-  if (design.platform.seat === "cup") pb.push({ key: "seat", geometry: cupGeometry(u, pl.ballCenter, pl.ballDesignRadius, 1.6, design.platform.seatContactAngle * DEG), kind: "printed", color: pc, partId: "platform" });
+  if (pl.cupShell)
+    pl.cupShell.pieces.forEach((pc0, i) =>
+      pb.push({
+        key: `shell${i}`,
+        geometry: shellPieceGeometry(pc0, pl.ballCenter, pl.e1, pl.e2, u),
+        kind: "printed",
+        color: pc,
+        partId: "platform",
+        ...(pc0.part === "cap" ? { explodeDir: u } : {}),
+      }),
+    );
   else pb.push({ key: "seat", geometry: axialCylinder(u, pl.seat.z0, pl.seat.z1, pl.seat.outerR, pl.seat.innerR), kind: "printed", color: pc, partId: "platform" });
   pb.push({ key: "plate", geometry: axialCylinder(u, pl.plate.z0, pl.plate.z1, pl.plate.r), kind: "printed", color: pc, partId: "platform" });
   if (pl.pocket) {

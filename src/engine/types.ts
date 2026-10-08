@@ -176,6 +176,36 @@ export interface ResolvedRing {
   } | null;
 }
 
+/** Wall pieces of a cup seat: (r, polar angle from the bottom pole) profiles revolved about "up". */
+export interface ShellPiece {
+  /** closed profile; consecutive vertices at the same r are joined by an arc about the ball center, others by a line */
+  pts: [number, number][];
+  /** azimuth range about up, from e1 (radians); null = full turn */
+  phi: [number, number] | null;
+  /** printed part it belongs to: the platform, or the separate ball cap of a double cup */
+  part: "platform" | "cap";
+  name: string;
+}
+
+export interface CupShell {
+  /** ball design radius (inner wall radius) and wall thickness */
+  Rd: number;
+  t: number;
+  /** polar angle each cup covers from its pole (radians) */
+  beta: number;
+  /** double cup: a second (cap) cup on top, joined by meridian bands */
+  top: boolean;
+  /** band azimuth centers and half-width (radians) */
+  bands: number[];
+  bandHalf: number;
+  /** cap tabs lapping over the band tips: half-width, reach below / above the cap rim (radians), glue gap (mm) */
+  tabHalf: number;
+  tabDrop: number;
+  tabRise: number;
+  gap: number;
+  pieces: ShellPiece[];
+}
+
 export interface PlatformResolved {
   ballRadius: number;
   ballDesignRadius: number;
@@ -190,6 +220,8 @@ export interface PlatformResolved {
   /** Body index the platform is fixed to (N-1 for spokes / stem, N for own joint) */
   body: number;
   seat: { innerR: number; outerR: number; z0: number; z1: number };
+  /** spherical cup walls (cup / double cup), around the ball center; null for other seats */
+  cupShell: CupShell | null;
   plate: { r: number; z0: number; z1: number };
   pocket: { r: number; z0: number; z1: number; wall: number } | null;
   prongs: { from: Vec3; to: Vec3; r: number }[];

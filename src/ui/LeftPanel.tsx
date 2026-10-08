@@ -748,12 +748,13 @@ export function LeftPanel() {
           options={[
             { value: "ring", label: "Ring seat" },
             { value: "cup", label: "Cup" },
+            { value: "double-cup", label: "Double cup (captive ball)" },
             { value: "tripod", label: "Tripod prongs" },
             { value: "caged", label: "Caged" },
           ]}
           onChange={(v) => upd((x) => void (x.platform.seat = v))}
         />
-        <NumField label="Contact angle" value={d.platform.seatContactAngle} unit="°" step={1} digits={1} min={5} max={85} onChange={(v) => upd((x) => void (x.platform.seatContactAngle = v), "sca")} prov={model.provenance["platform.retention"]} />
+        <NumField label={d.platform.seat === "double-cup" ? "Cup coverage" : "Contact angle"} value={d.platform.seatContactAngle} unit="°" step={1} digits={1} min={5} max={85} onChange={(v) => upd((x) => void (x.platform.seatContactAngle = v), "sca")} prov={model.provenance["platform.retention"]} />
         <SelectField
           label="Mount"
           value={d.platform.mount}

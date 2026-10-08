@@ -426,7 +426,7 @@ export function SizeTab() {
   const view = useStore((s) => s.view);
   const dim = overallDimensions(model, poseAngles(model, view), satPoseAngles(model, view));
   const row = (label: string, mm: number | null, hint?: string) => (
-    <tr title={hint}>
+    <tr key={label} title={hint}>
       <td>{label}</td>
       <td>{mm === null ? "—" : mmIn(mm)}</td>
     </tr>

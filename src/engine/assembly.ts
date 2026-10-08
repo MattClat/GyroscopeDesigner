@@ -148,7 +148,11 @@ export function assemblySequence(m: ResolvedModel): AssemblyStep[] {
   steps.push({
     title: "Place the ball",
     detail: [
-      m.design.platform.seat === "caged" ? "Flex the cage prongs to insert the ball." : "Set the ball in its seat.",
+      m.design.platform.seat === "caged"
+        ? "Flex the cage prongs to insert the ball."
+        : m.design.platform.seat === "double-cup"
+          ? "Set the ball in the bottom cup, then press the ball cap on: its three tabs lap over the band tips. Glue the tabs once the spin checks out."
+          : "Set the ball in its seat.",
       "Final check: free spin on every axis, axial play felt at each joint, platform level at rest.",
       "Leave caps unglued for a week of display; glue only if all is well.",
     ],

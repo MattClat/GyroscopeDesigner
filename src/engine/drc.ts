@@ -849,11 +849,9 @@ export function runDrc(m: ResolvedModel, sweep?: SweepResult | null): DrcResult 
       limit: `≥ ${need}°`,
       parts: ["platform"],
       fix:
-        d.platform.seat === "caged"
-          ? undefined
-          : targetAngle < 70
-            ? { label: `Raise seat contact angle to ${f2(targetAngle, 0)}°`, apply: (x) => void (x.platform.seatContactAngle = Math.round(targetAngle)) }
-            : { label: "Use a caged seat", apply: (x) => void (x.platform.seat = "caged") },
+        d.platform.seat !== "caged" && targetAngle < 70
+          ? { label: `Raise seat contact angle to ${f2(targetAngle, 0)}°`, apply: (x) => void (x.platform.seatContactAngle = Math.round(targetAngle)) }
+          : { label: "Use a double cup (captures the ball)", apply: (x) => void (x.platform.seat = "double-cup") },
     });
   }
 

@@ -208,8 +208,10 @@ export function buildCollisionBodies(m: ResolvedModel, step = 1.2): CollisionBod
   if (pl.pocket) platFeats.push({ a: at(pl.pocket.z0), b: at(pl.pocket.z1), r: pl.pocket.r + pl.pocket.wall });
   const caps: CylFeature[] = [...pl.prongs, ...pl.arms].map((p) => ({ a: p.from, b: p.to, r: p.r }));
   const ballC = at(pl.ballCenter);
+  // a double cup wraps the ball in its walls (and cap tabs): treat it as one sphere
+  const ballR = pl.cupShell?.top ? pl.ballDesignRadius + 2 * pl.cupShell.t : pl.ballDesignRadius;
   const platSdf: Sdf = (p) => {
-    let d = len(sub(p, ballC)) - pl.ballDesignRadius;
+    let d = len(sub(p, ballC)) - ballR;
     for (const c of platFeats) d = Math.min(d, cylSdf(p, c));
     for (const c of caps) d = Math.min(d, capsuleSdf(p, c));
     return d;
@@ -222,7 +224,7 @@ export function buildCollisionBodies(m: ResolvedModel, step = 1.2): CollisionBod
     for (let b = 1; b < nb; b++) {
       const th = (a / nb) * 2 * Math.PI;
       const ph = (b / nb) * Math.PI;
-      platPts.push(add(ballC, scale([Math.sin(ph) * Math.cos(th), Math.sin(ph) * Math.sin(th), Math.cos(ph)], pl.ballDesignRadius)));
+      platPts.push(add(ballC, scale([Math.sin(ph) * Math.cos(th), Math.sin(ph) * Math.sin(th), Math.cos(ph)], ballR)));
     }
   const platformOwn = m.design.platform.mount === "joint";
   if (platformOwn) {

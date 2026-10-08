@@ -813,7 +813,9 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
     arm: platformJoint ? { outer: jointHW[N]!.stations.childOuter, inner: jointHW[N]!.stations.childInner, bossR: k.bossR } : null,
   });
   prov["platform.ballast"] = platform.ballast.note;
-  prov["platform.retention"] = `Ball stays seated below asin(a / R) = asin(${fmt(platform.contactRadius)} / ${fmt(design.platform.ballMaxDiameter / 2)}) = ${fmt(platform.retentionAngle, 1)}° of tilt`;
+  prov["platform.retention"] = platform.cupShell?.top
+    ? `Double cup: the cap captures the ball, so it stays put at any tilt (cups cover ${fmt(platform.cupShell.beta / DEG, 0)}° from each pole)`
+    : `Ball stays seated below asin(a / R) = asin(${fmt(platform.contactRadius)} / ${fmt(design.platform.ballMaxDiameter / 2)}) = ${fmt(platform.retentionAngle, 1)}° of tilt`;
 
   // ---- hardware masses per body (frames: stand = world-relative-to-center; ring/platform local)
   const bodyItems: MassProps[][] = Array.from({ length: J }, () => []);

@@ -2,7 +2,7 @@
 import { MATERIALS } from "../model/defaults";
 import type { BallastSpec, PlatformSpec, ProcessProfile } from "../model/schema";
 import { combineMass, cylinderMass, fdmDensityFactor, sphereShellMass, transformMass } from "./mass";
-import type { ArcResolved, MassProps, PlatformResolved } from "./types";
+import type { ArcResolved, CupShell, MassProps, PlatformResolved, ShellPiece } from "./types";
 import type { Vec3 } from "./vec";
 import { add, cross, DEG, dot, EX, EY, EZ, fromCols, len, norm, perpendicular, scale, sub, wrapPi } from "./vec";
 
@@ -30,6 +30,88 @@ export interface PlatformInput {
 
 const BALLAST_MAX = 60; // g
 
+/** Cup wall thickness */
+export const CUP_WALL = 1.6;
+
+/**
+ * Cup walls around the ball. A double cup adds a cap (the same cup turned over) joined to the bottom
+ * cup by meridian bands; the cap is its own part with tabs that lap over the band tips for gluing,
+ * so the ball goes in before the cap.
+ */
+export function cupShell(Rd: number, betaIn: number, top: boolean): CupShell {
+  const t = CUP_WALL;
+  // a double cup keeps at least a 30 deg open band around the equator so the ball shows
+  const beta = top ? Math.min(betaIn, 75 * DEG) : betaIn;
+  const thTop = Math.PI - beta;
+  const bands = top ? [90, 210, 330].map((a) => a * DEG) : [];
+  const bandHalf = 3 / (Rd + t / 2); // 6 mm wide
+  const tabHalf = 3.75 / (Rd + 1.5 * t);
+  const tabDrop = 3.5 / (Rd + t);
+  const tabRise = 3 / (Rd + t);
+  const gap = 0.1;
+  const pieces: ShellPiece[] = [{ name: "cup", part: "platform", phi: null, pts: [[Rd, 0], [Rd + t, 0], [Rd + t, beta], [Rd, beta]] }];
+  if (top) {
+    for (const b of bands)
+      pieces.push({ name: "band", part: "platform", phi: [b - bandHalf, b + bandHalf], pts: [[Rd, beta], [Rd + t, beta], [Rd + t, thTop], [Rd, thTop]] });
+    pieces.push({ name: "cap", part: "cap", phi: null, pts: [[Rd, thTop], [Rd + t, thTop], [Rd + t, Math.PI], [Rd, Math.PI]] });
+    const rIn = Rd + t + gap;
+    const rEmbed = Rd + t - 0.5;
+    const e = 0.5 * DEG;
+    for (const b of bands)
+      pieces.push({
+        name: "tab",
+        part: "cap",
+        phi: [b - tabHalf, b + tabHalf],
+        pts: [[rIn, thTop - tabDrop], [Rd + 2 * t, thTop - tabDrop], [Rd + 2 * t, thTop + tabRise], [rEmbed, thTop + tabRise], [rEmbed, thTop + e], [rIn, thTop + e]],
+      });
+  }
+  return { Rd, t, beta, top, bands, bandHalf, tabHalf, tabDrop, tabRise, gap, pieces };
+}
+
+/** A shell piece's profile as a counter-clockwise (rho, z) polygon, arcs split into short chords. */
+export function shellPolygon(piece: ShellPiece, zb: number, stepDeg = 3): [number, number][] {
+  const out: [number, number][] = [];
+  const P = (r: number, th: number): [number, number] => [Math.max(0, r * Math.sin(th)), zb - r * Math.cos(th)];
+  const n = piece.pts.length;
+  for (let i = 0; i < n; i++) {
+    const [r0, a0] = piece.pts[i];
+    const [r1, a1] = piece.pts[(i + 1) % n];
+    out.push(P(r0, a0));
+    if (Math.abs(r0 - r1) < 1e-9) {
+      const k = Math.ceil(Math.abs(a1 - a0) / (stepDeg * DEG));
+      for (let j = 1; j < k; j++) out.push(P(r0, a0 + ((a1 - a0) * j) / k));
+    }
+  }
+  let area = 0;
+  for (let i = 0; i < out.length; i++) {
+    const [x0, y0] = out[i];
+    const [x1, y1] = out[(i + 1) % out.length];
+    area += x0 * y1 - x1 * y0;
+  }
+  return area < 0 ? out.reverse() : out;
+}
+
+/** Volume (mm^3) and centroid (rho, z) of a revolved shell piece (Pappus). */
+export function shellPieceVolume(piece: ShellPiece, zb: number) {
+  const poly = shellPolygon(piece, zb, 1);
+  let A = 0;
+  let Sx = 0;
+  let Sy = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const [x0, y0] = poly[i];
+    const [x1, y1] = poly[(i + 1) % poly.length];
+    const c = x0 * y1 - x1 * y0;
+    A += c;
+    Sx += (x0 + x1) * c;
+    Sy += (y0 + y1) * c;
+  }
+  A /= 2;
+  const rho = Sx / (6 * A);
+  const z = Sy / (6 * A);
+  const span = piece.phi ? piece.phi[1] - piece.phi[0] : 2 * Math.PI;
+  return { volume: A * rho * span, rho, z, poly };
+}
+
 export function hasMaterialAt(arc: ArcResolved, alpha: number, margin: number) {
   if (arc.full) return true;
   const gapHalf = ((360 - arc.coverage) / 2) * DEG;
@@ -54,7 +136,10 @@ export function resolvePlatform(inp: PlatformInput): PlatformResolved {
   const a = Rn * Math.sin(beta);
   const zb = spec.placement === "ball-centered" ? 0 : Rn * Math.cos(beta);
   const zc = zb - Rn * Math.cos(beta);
-  const retentionAngle = Math.asin(Math.min(1, a / Rmax)) / DEG;
+  const doubleCup = spec.seat === "double-cup";
+  // a double cup captures the ball: it stays put upside down
+  const retentionAngle = doubleCup ? 180 : Math.asin(Math.min(1, a / Rmax)) / DEG;
+  const shell = spec.seat === "cup" || doubleCup ? cupShell(Rd, beta, doubleCup) : null;
 
   let seat: PlatformResolved["seat"];
   let plate: PlatformResolved["plate"];
@@ -63,7 +148,7 @@ export function resolvePlatform(inp: PlatformInput): PlatformResolved {
   if (spec.seat === "ring") {
     seat = { innerR: Math.max(1, a - 0.8), outerR: a + 2.5, z0: zc - 2.4, z1: zc + 0.6 };
     plate = { r: a + 2.5, z1: seat.z0, z0: seat.z0 - 2 };
-  } else if (spec.seat === "cup") {
+  } else if (spec.seat === "cup" || spec.seat === "double-cup") {
     seat = { innerR: 0, outerR: a + 1.6, z0: zb - Rd - 1.6, z1: zc + 0.6 };
     plate = { r: Math.max(8, a * 0.6), z1: seat.z0 + 0.4, z0: seat.z0 - 1.6 };
   } else {
@@ -178,6 +263,7 @@ export function resolvePlatform(inp: PlatformInput): PlatformResolved {
   ];
   if (pocket) pts.push(Math.hypot(pocket.r + pocket.wall, pocket.z0));
   for (const p of prongs) pts.push(len(p.to) + p.r, len(p.from) + p.r);
+  for (const pc of shell?.pieces ?? []) for (const [x, z] of shellPolygon(pc, zb)) pts.push(Math.hypot(x, z));
   const envelope = Math.max(...pts);
 
   // ---- mass (platform frame -> body frame)
@@ -187,9 +273,16 @@ export function resolvePlatform(inp: PlatformInput): PlatformResolved {
   const vol = (r: number, h: number, ri = 0) => (Math.PI * (r * r - ri * ri) * h) / 1000; // cm^3
   const items: MassProps[] = [];
   const seatH = seat.z1 - seat.z0;
-  if (spec.seat === "cup") {
-    const shellVol = (2 * Math.PI * Rd * Rd * (1 - Math.cos(beta)) * 1.6) / 1000;
-    items.push(part(shellVol * dens, seat.outerR, seatH, (seat.z0 + seat.z1) / 2, seat.outerR * 0.6));
+  if (shell) {
+    for (const pc of shell.pieces) {
+      const { volume: v, rho, z } = shellPieceVolume(pc, zb);
+      const mPiece = (v / 1000) * dens;
+      if (!pc.phi) items.push(part(mPiece, Math.max(rho * 1.4, 1), 2 * CUP_WALL, z, rho * 0.8));
+      else {
+        const mid = (pc.phi[0] + pc.phi[1]) / 2;
+        items.push({ m: mPiece, c: toBody(rho * Math.cos(mid), rho * Math.sin(mid), z), I: [0, 0, 0, 0, 0, 0, 0, 0, 0] });
+      }
+    }
   } else items.push(part(vol(seat.outerR, seatH, seat.innerR) * dens, seat.outerR, seatH, (seat.z0 + seat.z1) / 2, seat.innerR));
   items.push(part(vol(plate.r, plate.z1 - plate.z0) * dens, plate.r, plate.z1 - plate.z0, (plate.z0 + plate.z1) / 2));
   if (pocket) {
@@ -219,6 +312,7 @@ export function resolvePlatform(inp: PlatformInput): PlatformResolved {
     e2,
     body: inp.body,
     seat,
+    cupShell: shell,
     plate,
     pocket,
     prongs,

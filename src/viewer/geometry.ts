@@ -3,7 +3,8 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { clipPolyZ } from "../engine/mass";
 import type { P2 } from "../engine/profiles";
-import type { ResolvedRing, StandPrimitive } from "../engine/types";
+import { shellPolygon } from "../engine/platform";
+import type { ResolvedRing, ShellPiece, StandPrimitive } from "../engine/types";
 import type { Mat3, Vec3 } from "../engine/vec";
 
 export const v = (p: Vec3) => new THREE.Vector3(p[0], p[1], p[2]);
@@ -251,19 +252,14 @@ export function axialCylinder(u: Vec3, z0: number, z1: number, r: number, ri = 0
 }
 
 /** Spherical cup: inner radius R about center c along u, from the bottom up to polar angle beta. */
-export function cupGeometry(u: Vec3, zb: number, R: number, thick: number, beta: number) {
-  const pts: THREE.Vector2[] = [];
-  const n = 18;
-  for (let i = 0; i <= n; i++) {
-    const t = (beta * i) / n;
-    pts.push(new THREE.Vector2(Math.max(1e-3, (R + thick) * Math.sin(t)), zb - (R + thick) * Math.cos(t)));
-  }
-  for (let i = n; i >= 0; i--) {
-    const t = (beta * i) / n;
-    pts.push(new THREE.Vector2(Math.max(1e-3, R * Math.sin(t)), zb - R * Math.cos(t)));
-  }
-  const g = new THREE.LatheGeometry(pts, 48);
-  g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), v(u).normalize()));
+/** One wall piece of a cup seat, in the platform's body frame. */
+export function shellPieceGeometry(piece: ShellPiece, zb: number, e1: Vec3, e2: Vec3, u: Vec3) {
+  const poly = shellPolygon(piece, zb, 3) as P2[];
+  const [a0, a1] = piece.phi ?? [0, 2 * Math.PI];
+  let g = latheZ(poly, a0, a1, 32);
+  if (piece.phi) g = mergeGeometries([g, profileCap(poly, a0, -1), profileCap(poly, a1, 1)]);
+  g.applyMatrix4(new THREE.Matrix4().makeBasis(v(e1), v(e2), v(u)));
+  g.computeBoundingSphere();
   return g;
 }
 
