@@ -176,3 +176,46 @@ export function fdmDensityFactor(t: number, w: number, shell: number, infill: nu
   const coreFrac = core / total;
   return 1 - coreFrac + coreFrac * infill;
 }
+
+/** Prism: a plan polygon (x, y) extruded from z0 to z1. density in g/cm^3. */
+export function extrudedMass(plan: P2[], z0: number, z1: number, densityGcc: number): MassProps {
+  let A = 0;
+  let Sx = 0;
+  let Sy = 0;
+  let Ixx = 0; // integral x^2
+  let Iyy = 0; // integral y^2
+  let Ixy = 0; // integral x*y
+  for (let i = 0; i < plan.length; i++) {
+    const [x0, y0] = plan[i];
+    const [x1, y1] = plan[(i + 1) % plan.length];
+    const c = x0 * y1 - x1 * y0;
+    A += c / 2;
+    Sx += ((x0 + x1) * c) / 6;
+    Sy += ((y0 + y1) * c) / 6;
+    Ixx += ((x0 * x0 + x0 * x1 + x1 * x1) * c) / 12;
+    Iyy += ((y0 * y0 + y0 * y1 + y1 * y1) * c) / 12;
+    Ixy += ((x0 * y1 + 2 * x0 * y0 + 2 * x1 * y1 + x1 * y0) * c) / 24;
+  }
+  if (A < 0) {
+    A = -A;
+    Sx = -Sx;
+    Sy = -Sy;
+    Ixx = -Ixx;
+    Iyy = -Iyy;
+    Ixy = -Ixy;
+  }
+  const h = z1 - z0;
+  const rho = (densityGcc / 1000) * h;
+  const m = rho * A;
+  if (m <= 0) return EMPTY_MASS;
+  const zc = (z0 + z1) / 2;
+  const c: Vec3 = [Sx / A, Sy / A, zc];
+  const zz = (m * h * h) / 12; // about the mid-plane
+  const xx = rho * Ixx;
+  const yy = rho * Iyy;
+  const xy = rho * Ixy;
+  // inertia about (0, 0, zc), then to the CG
+  const Io: Mat3 = [yy + zz, -xy, 0, -xy, xx + zz, 0, 0, 0, xx + yy];
+  const Icg = shiftToCg(Io, m, [c[0], c[1], 0]);
+  return { m, c, I: Icg };
+}

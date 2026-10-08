@@ -1,5 +1,5 @@
 // Design rule checks on the resolved model. Errors block export unless overridden with a typed acknowledgement.
-import { BUSHING_ALLOW_PRESSURE, MATERIALS, PIN_YIELD } from "../model/defaults";
+import { BUSHING_ALLOW_PRESSURE, defaultRing, MATERIALS, PIN_YIELD, RING_PALETTE } from "../model/defaults";
 import type { GyroDesign, JointSpec } from "../model/schema";
 import { MAX_RINGS, MIN_RINGS } from "../model/schema";
 import { G_ACC } from "./resolver";
@@ -319,7 +319,7 @@ export function runDrc(m: ResolvedModel, sweep?: SweepResult | null): DrcResult 
         severity: "error",
         message: `${jt.label}: no pivot position has material on both rings. ${jt.pivotSignsLost.map((l) => l.reason).join("; ")}.`,
         parts: [partJoint(j)],
-        fix: snapOpeningFix(m, j),
+        fix: crescentJoint(m, j) ? insertFullRingFix(m, j) : snapOpeningFix(m, j),
       });
       continue;
     }
@@ -505,7 +505,10 @@ export function runDrc(m: ResolvedModel, sweep?: SweepResult | null): DrcResult 
     // pocket floors
     for (const jt of m.joints) {
       if (jt.child !== i) continue;
-      const pv = jt.pivots[0];
+      const pv = jt.pivots.reduce<(typeof jt.pivots)[number] | undefined>(
+        (w, p) => (p.floorThickness !== null && (!w || (w.floorThickness ?? Infinity) > p.floorThickness) ? p : w),
+        undefined,
+      );
       if (pv?.floorThickness !== null && pv?.floorThickness !== undefined && pv.floorThickness < proc.floorMin - 1e-6)
         add({
           key: `MFG-02:floor:${i}`,
@@ -607,7 +610,9 @@ export function runDrc(m: ResolvedModel, sweep?: SweepResult | null): DrcResult 
       const sub = m.subassemblies[i + 1];
       const P = (sub?.mass ?? 0) * 9.81e-3; // N
       const E = MATERIALS[spec.material].E;
-      const I = (r.w * r.t ** 3) / 12;
+      // crescents bend at their thinner sections near the child's pivots
+      const tEff = r.crescent ? Math.min(r.t, ...r.crescent.thicknessAtPivots.filter((p) => p.role === "child").map((p) => p.thickness)) : r.t;
+      const I = (r.w * tEff ** 3) / 12;
       const coef = r.arc.full ? Math.PI / 4 - 2 / Math.PI : Math.PI / 2;
       const delta = (coef * P * r.Rmid ** 3) / (E * I);
       const fl = jointSpecRef(d, i + 1).axialFloat;
@@ -668,12 +673,12 @@ export function runDrc(m: ResolvedModel, sweep?: SweepResult | null): DrcResult 
         parts: [partJoint(s.joint)],
         fix: !d.platform.ballast.enabled ? { label: "Enable platform ballast", apply: (x) => void (x.platform.ballast.enabled = true) } : undefined,
       });
-    } else if (Math.abs(s.restAngle) > 2 && s.status === "stable" && s.offAxis > 0.2)
+    } else if (Math.abs(((s.restAngle - jointSpecRef(d, s.joint).initialAngle + 540) % 360) - 180) > 2 && s.status === "stable" && s.offAxis > 0.2)
       add({
         key: `PHY-01:rest:${s.joint}`,
         rule: "PHY-01",
         severity: "info",
-        message: `${m.joints[s.joint].label} rests at ${f2(s.restAngle, 1)}° (CG off-center${m.rings[s.joint] && !m.rings[s.joint].arc.full ? ", C-ring heavy side down" : ""}).`,
+        message: `${m.joints[s.joint].label} settles at ${f2(s.restAngle, 1)}°, not its ${f2(jointSpecRef(d, s.joint).initialAngle, 0)}° initial angle (CG off-center${m.rings[s.joint] && !m.rings[s.joint].arc.full ? ", heavy side down" : ""}). The platform is made level there.`,
         parts: [partJoint(s.joint)],
         fix:
           s.joint < d.rings.length && d.rings[s.joint].arc.coverage < 360 && d.rings[s.joint].arc.balance !== "counterweighted"
@@ -782,6 +787,22 @@ export function pivotsOnRing(m: ResolvedModel, i: number): PivotOnRing[] {
   return res;
 }
 
+const crescentJoint = (m: ResolvedModel, j: number) => !!(m.rings[j]?.crescent || m.rings[j - 1]?.crescent);
+
+/** Insert a plain full ring between the parent and child of joint j (when crescents can't be pinned directly). */
+function insertFullRingFix(m: ResolvedModel, j: number): Fix | undefined {
+  if (j <= 0 || j >= m.rings.length || m.rings.length >= MAX_RINGS) return undefined;
+  return {
+    label: `Insert a full ring between ${m.rings[j - 1].name} and ${m.rings[j].name}`,
+    apply: (x) => {
+      const r = defaultRing(j, { name: "Connector ring" });
+      r.profile.kind = "rectangular";
+      x.rings.splice(j, 0, r);
+      x.appearance.partColors[r.id] = RING_PALETTE[j % RING_PALETTE.length];
+    },
+  };
+}
+
 function snapOpeningFix(m: ResolvedModel, j: number) {
   // the ring that lost a pivot: child j or parent j-1
   for (const i of [j, j - 1]) {
@@ -837,7 +858,7 @@ export function profileOverhang(poly: [number, number][], zMin: number) {
     if (L < 1e-6) continue;
     // outward normal of a CCW polygon edge = (dz, -dr)/L
     const nz = (ccw ? -dr : dr) / L;
-    const onBed = Math.abs(a[1] - zMin) < 0.05 && Math.abs(b[1] - zMin) < 0.05;
+    const onBed = Math.max(a[1], b[1]) - zMin < 1.2;
     if (nz < -1e-6 && !onBed) worst = Math.max(worst, Math.asin(Math.min(1, -nz)) / DEG);
   }
   return worst;

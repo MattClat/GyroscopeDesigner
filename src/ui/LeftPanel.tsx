@@ -193,12 +193,13 @@ function RingNode({ ring, i, model, upd, count }: { ring: RingSpec; i: number; m
     }, key);
   const jt = model.joints[i];
   const zones = coverageZones(model, i, ring.arc.openingCenter);
-  const isTube = ring.profile.kind === "flat-tube";
+  const isCres = ring.shape === "crescent";
+  const isTube = !isCres && ring.profile.kind === "flat-tube";
   const innermost = i === count - 1;
   const badge = (
     <>
       {jt && jt.pivotCount === 1 && <span className="badge warn">1-pin</span>}
-      {!r?.arc.full && <span className="badge muted">C {ring.arc.coverage.toFixed(0)}°</span>}
+      {isCres ? <span className="badge muted">crescent</span> : !r?.arc.full && <span className="badge muted">C {ring.arc.coverage.toFixed(0)}°</span>}
       <span className="swatch" style={{ background: design.appearance.partColors[ring.id] ?? RING_PALETTE[i % 5] }} />
     </>
   );
@@ -236,18 +237,68 @@ function RingNode({ ring, i, model, upd, count }: { ring: RingSpec; i: number; m
         }
       >
         <TextField label="Name" value={ring.name} onChange={(v) => setR((x) => void (x.name = v), `name${ring.id}`)} />
-        <SelectField label="Profile" value={ring.profile.kind} options={PROFILE_OPTS} onChange={(v) => setR((x) => void (x.profile.kind = v))} />
-        {(ring.profile.kind === "rectangular" || ring.profile.kind === "channel") && (
+        <SelectField
+          label="Shape"
+          value={ring.shape}
+          options={[
+            { value: "annulus", label: "Full / C ring" },
+            { value: "crescent", label: "Crescent (moon)" },
+          ]}
+          onChange={(v) =>
+            setR((x) => {
+              x.shape = v;
+              if (v === "crescent") x.radialThickness = "auto";
+            })
+          }
+        />
+        {isCres && r?.crescent && (
+          <>
+            <NumField
+              label="Back thickness"
+              value={ring.crescent.thicknessRatio}
+              unit="× R"
+              step={0.01}
+              digits={2}
+              min={0.08}
+              max={0.6}
+              onChange={(v) => setR((x) => void (x.crescent.thicknessRatio = v), `cr${ring.id}`)}
+              prov={model.provenance[`ring.${i}.t`]}
+            />
+            <Row label="Tip span" unit="°" prov="Angular span between the tips at the outer edge. Larger spans keep the crescent thick enough for pins further from its back.">
+              <input type="range" min={120} max={340} step={1} value={ring.crescent.coverage} onChange={(e) => setR((x) => void (x.crescent.coverage = +e.target.value), `cc${ring.id}`)} />
+              <span className="val">{ring.crescent.coverage}</span>
+            </Row>
+            <AutoField
+              label="Back direction"
+              value={ring.crescent.backAngle}
+              resolved={r.crescent.back}
+              unit="°"
+              step={15}
+              digits={0}
+              onChange={(v) => setR((x) => void (x.crescent.backAngle = v), `cb${ring.id}`)}
+              prov={`${model.provenance[`ring.${i}.back`] ?? ""} Auto tries the four quarter turns and keeps the one that pins best (two pins where the crescent is thick enough), preferring the crescents to face each other.`}
+            />
+            <NumField label="Tip width" value={ring.crescent.tipWidth} unit="mm" step={0.25} digits={2} min={0.8} onChange={(v) => setR((x) => void (x.crescent.tipWidth = v), `ct${ring.id}`)} />
+            <div className="readout">
+              Thickness at pins:{" "}
+              {r.crescent.thicknessAtPivots.length
+                ? r.crescent.thicknessAtPivots.map((p) => `${p.thickness.toFixed(1)} mm @ ${p.angle.toFixed(0)}° (${p.role === "own" ? "own" : "child's"})`).join(" · ")
+                : "no pins"}
+            </div>
+          </>
+        )}
+        {!isCres && <SelectField label="Profile" value={ring.profile.kind} options={PROFILE_OPTS} onChange={(v) => setR((x) => void (x.profile.kind = v))} />}
+        {!isCres && (ring.profile.kind === "rectangular" || ring.profile.kind === "channel") && (
           <NumField label="Fillet" value={ring.profile.fillet} unit="mm" step={0.1} digits={2} min={0} onChange={(v) => setR((x) => void (x.profile.fillet = v), `fil${ring.id}`)} />
         )}
-        {ring.profile.kind === "channel" && (
+        {!isCres && ring.profile.kind === "channel" && (
           <>
             <NumField label="Channel width" value={ring.profile.channelWidth} unit="× w" step={0.05} digits={2} min={0.1} max={0.8} onChange={(v) => setR((x) => void (x.profile.channelWidth = v), `cw${ring.id}`)} />
             <NumField label="Channel depth" value={ring.profile.channelDepth} unit="mm" step={0.1} digits={2} min={0.2} onChange={(v) => setR((x) => void (x.profile.channelDepth = v), `cd${ring.id}`)} />
           </>
         )}
         <AutoField
-          label={isTube ? "Tube diameter" : "Wall (radial)"}
+          label={isTube ? "Tube diameter" : isCres ? "Back thickness (mm)" : "Wall (radial)"}
           value={ring.radialThickness}
           resolved={r?.t ?? 0}
           onChange={(v) => setR((x) => void (x.radialThickness = v), `t${ring.id}`)}
@@ -287,6 +338,7 @@ function RingNode({ ring, i, model, upd, count }: { ring: RingSpec; i: number; m
             <JointFields spec={ring.joint} j={i} model={model} set={(fn, key) => setR((x) => fn(x.joint), key)} />
           </Sub>
         )}
+        {!isCres && (
         <Sub title="Arc (C-shape)">
           <Row label="Coverage" unit="°" prov="360° = full ring. The track shows where pivots would be lost: green keeps all, amber drops to a 1-pin joint, red loses a joint.">
             <div className="coverage">
@@ -335,6 +387,8 @@ function RingNode({ ring, i, model, upd, count }: { ring: RingSpec; i: number; m
             </>
           )}
         </Sub>
+        )}
+        {!isCres && (
         <Sub title="Decoration">
           <CheckField
             label="Window cut-outs"
@@ -357,6 +411,7 @@ function RingNode({ ring, i, model, upd, count }: { ring: RingSpec; i: number; m
             </>
           )}
         </Sub>
+        )}
       </Section>
     </div>
   );

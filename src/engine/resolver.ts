@@ -7,6 +7,7 @@ import { anchorFrame, anchorPivotSigns, bodyTransforms, childFrame, jointAxis } 
 import {
   clipPolyZ,
   combineMass,
+  extrudedMass,
   fdmDensityFactor,
   inertiaAbout,
   pointMass,
@@ -14,6 +15,7 @@ import {
   subtractMass,
   transformMass,
 } from "./mass";
+import { crescentGeom, type CrescentGeom } from "./crescent";
 import { hasMaterialAt, resolvePlatform } from "./platform";
 import type { P2, ProfileGeom } from "./profiles";
 import { analyzeProfile, effectiveAxialWidth, solveOuterRadius } from "./profiles";
@@ -340,7 +342,8 @@ function solveJointHardware(
     floatStack.push(
       { name: "Parent pad faces (2)", halfRange: 2 * surfaceTol },
       { name: "Child pad faces (2)", halfRange: 2 * surfaceTol },
-      { name: "Printer scale on the gap", halfRange: scaleTol * 2 * Math.max(axialGap, 0) },
+      // pads scale with their ring, so a correlated scale error only acts on the face gap itself
+      { name: "Printer scale on the face gaps", halfRange: scaleTol * 2 * Math.max(faceGap, 0) },
     );
     if (useWasher) floatStack.push({ name: "Washer thickness (2)", halfRange: 2 * washerHalf });
   }
@@ -384,6 +387,9 @@ function solveJointHardware(
 
 interface IterState {
   rMid: number[];
+  Ro: number[];
+  /** gravity rest pose (radians); the platform is made level here */
+  restAng: number[];
   protrusion: number[];
   ballast: number;
   cgHeight: number | null;
@@ -394,24 +400,35 @@ export function resolve(design: GyroDesign): ResolvedModel {
   const N = Math.max(1, design.rings.length);
   let st: IterState = {
     rMid: Array.from({ length: N }, (_, i) => 60 - i * 8),
+    Ro: Array.from({ length: N }, (_, i) => 64 - i * 8),
+    restAng: initialAngles(design),
     protrusion: Array(N).fill(0),
     ballast: BALLAST_GUESS,
     cgHeight: null,
   };
   let model: ResolvedModel | null = null;
-  for (let it = 0; it < 4; it++) {
+  for (let it = 0; it < 6; it++) {
     const res = resolveOnce(design, st);
     model = res.model;
     const conv =
       res.next.rMid.every((r, i) => Math.abs(r - st.rMid[i]) < 0.01) &&
       Math.abs(res.next.ballast - st.ballast) < 0.02 &&
-      res.next.protrusion.every((p, i) => Math.abs(p - st.protrusion[i]) < 0.01);
+      res.next.protrusion.every((p, i) => Math.abs(p - st.protrusion[i]) < 0.01) &&
+      res.next.restAng.every((a, i) => Math.abs(a - (st.restAng[i] ?? 0)) < 0.002);
     st = res.next;
     if (conv && it > 0) break;
   }
   const t1 = typeof performance !== "undefined" ? performance.now() : Date.now();
   model!.resolveMs = t1 - t0;
   return model!;
+}
+
+/** Design initial joint angles (radians), joint 0 = anchor, last = jointed platform. */
+function initialAngles(design: GyroDesign): number[] {
+  const out = [design.anchor.joint.initialAngle];
+  for (let i = 1; i < design.rings.length; i++) out.push(design.rings[i].joint.initialAngle);
+  if (design.platform.mount === "joint") out.push(design.platform.joint.initialAngle);
+  return out.map((a) => a * DEG);
 }
 
 function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel; next: IterState } {
@@ -468,48 +485,109 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
     }
   }
   const arcs = specs.map(resolveArc);
+  const isCres = specs.map((r) => r.shape === "crescent");
+  const cresT = (i: number, R: number, minT: number) =>
+    specs[i].radialThickness !== "auto" ? (specs[i].radialThickness as number) : Math.max(minT, specs[i].crescent.thicknessRatio * R);
+  const cresGeom = (i: number, R: number, t: number, back: number) => {
+    const c = specs[i].crescent;
+    return crescentGeom(R, t, c.coverage, back, c.tipWidth);
+  };
+  const cresArc = (g: CrescentGeom): ArcResolved => ({
+    full: false,
+    coverage: (2 * g.psiTip) / DEG,
+    start: g.back - g.psiTip,
+    end: g.back + g.psiTip,
+    openingCenter: g.back + Math.PI,
+    endStyle: "round",
+  });
+  // wall a pivot needs on a crescent: a bushing pocket (own pivot) or a pin hole + cap (child's pivot)
+  const ownWall = k.Lb + k.floorMin;
+  const ownWall1 = Math.max(1.5 * k.d, 4.5) + k.floorMin;
+  const childWall = k.engageMin + k.capMin + k.capGap;
 
-  // ---- pivots kept on arcs
-  const kept: (1 | -1)[][] = [];
-  const lost: { sign: 1 | -1; reason: string }[][] = [];
-  const configs: JointConfig[] = [];
-  for (let j = 0; j < J; j++) {
-    const spec = jointSpecs[j];
-    const allowed: (1 | -1)[] = j === 0 ? anchorPivotSigns(design.anchor.style) : [1, -1];
-    const ks: (1 | -1)[] = [];
-    const ls: { sign: 1 | -1; reason: string }[] = [];
-    if (j === 0 && allowed.length < 2 && design.anchor.style !== "fixed-outer")
-      ls.push({ sign: allowed[0] === 1 ? -1 : 1, reason: "Anchor style uses a single stand pivot" });
-    for (const s of allowed) {
-      let ok = true;
-      if (j < N) {
-        const m = (k.bossR + specs[j].arc.endMarginFromBoss) / Math.max(st.rMid[j], 5);
-        if (!hasMaterialAt(arcs[j], s > 0 ? 0 : Math.PI, m)) {
-          ok = false;
-          ls.push({ sign: s, reason: `${specs[j].name} has no material at its ${s > 0 ? "+X" : "-X"} pivot` });
+  /** Which pivots each joint keeps for given crescent back angles (radians). */
+  const evalPivots = (backAngles: number[]) => {
+    const geoms = specs.map((_, i) => (isCres[i] ? cresGeom(i, st.Ro[i], cresT(i, st.Ro[i], 0), backAngles[i]) : null));
+    const arcOf = (i: number) => (geoms[i] ? cresArc(geoms[i]!) : arcs[i]);
+    const keptAll: (1 | -1)[][] = [];
+    const lostAll: { sign: 1 | -1; reason: string }[][] = [];
+    let score = 0;
+    for (let j = 0; j < J; j++) {
+      const spec = jointSpecs[j];
+      const allowed: (1 | -1)[] = j === 0 ? anchorPivotSigns(design.anchor.style) : [1, -1];
+      const ks: (1 | -1)[] = [];
+      const ls: { sign: 1 | -1; reason: string }[] = [];
+      if (j === 0 && allowed.length < 2 && design.anchor.style !== "fixed-outer")
+        ls.push({ sign: allowed[0] === 1 ? -1 : 1, reason: "Anchor style uses a single stand pivot" });
+      const check = (i: number, ang: number, wall: number, what: string) => {
+        const m = (k.bossR + specs[i].arc.endMarginFromBoss) / Math.max(st.rMid[i], 5);
+        if (!hasMaterialAt(arcOf(i), ang, m)) return `${specs[i].name} has no material at ${what}`;
+        const g = geoms[i];
+        if (g && g.thicknessAt(ang) < wall) return `${specs[i].name} is only ${fmt(g.thicknessAt(ang), 1)} mm thick at ${what} (needs ${fmt(wall, 1)})`;
+        return null;
+      };
+      const attempt = (wallOwn: number) => {
+        ks.length = 0;
+        const reasons: { sign: 1 | -1; reason: string }[] = [];
+        for (const sgn of allowed) {
+          let why: string | null = null;
+          if (j < N) why = check(j, sgn > 0 ? 0 : Math.PI, wallOwn, `its ${sgn > 0 ? "+X" : "-X"} pivot`);
+          if (!why && j > 0) {
+            const ang = Math.atan2(axes[j][1], axes[j][0]) + (sgn < 0 ? Math.PI : 0);
+            why = check(j - 1, ang, childWall, `${fmt(((wrapPi(ang) / DEG) + 360) % 360, 0)}°`);
+          }
+          if (why) reasons.push({ sign: sgn, reason: why });
+          else ks.push(sgn);
         }
+        return reasons;
+      };
+      let reasons = attempt(ownWall);
+      if (ks.length === 1 && j < N && isCres[j]) reasons = attempt(ownWall1); // single pin: cantilever needs more wall
+      ls.push(...reasons);
+      let use = [...ks];
+      if (spec.pivotCount === 1 && ks.length > 1) {
+        use = [ks[0]];
+        ls.push({ sign: ks[1], reason: "Joint forced to a single pin" });
       }
-      if (ok && j > 0) {
-        const p = j - 1;
-        const ang = Math.atan2(axes[j][1], axes[j][0]) + (s < 0 ? Math.PI : 0);
-        const m = (k.bossR + specs[p].arc.endMarginFromBoss) / Math.max(st.rMid[p], 5);
-        if (!hasMaterialAt(arcs[p], ang, m)) {
-          ok = false;
-          ls.push({ sign: s, reason: `${specs[p].name} has no material at ${fmt(wrapPi(ang) / DEG, 0)}°` });
-        }
+      keptAll.push(use);
+      lostAll.push(ls);
+      score += use.length === 2 ? 3 : use.length === 1 ? 1 : j === 0 && design.anchor.style === "fixed-outer" ? 0 : -10;
+    }
+    // look: adjacent crescents face each other (backs on opposite sides at the zero pose)
+    for (let i = 1; i < N; i++) {
+      if (!isCres[i] || !isCres[i - 1]) continue;
+      const bc = mulMV(frames[i], [Math.cos(backAngles[i]), Math.sin(backAngles[i]), 0]);
+      const bp: Vec3 = [Math.cos(backAngles[i - 1]), Math.sin(backAngles[i - 1]), 0];
+      score += -0.5 * dot(bc, bp);
+    }
+    return { kept: keptAll, lost: lostAll, score };
+  };
+
+  // crescent orientation: fixed by the user, or the best of the four quarter turns
+  const backs: number[] = specs.map((r) => (r.shape === "crescent" && r.crescent.backAngle !== "auto" ? (r.crescent.backAngle as number) * DEG : 0));
+  const autoIdx = specs.map((r, i) => (isCres[i] && r.crescent.backAngle === "auto" ? i : -1)).filter((i) => i >= 0);
+  if (autoIdx.length) {
+    const quarter = [0, 90, 180, 270].map((x) => x * DEG);
+    let best = { score: -Infinity, backs: [...backs] };
+    const combos = Math.pow(4, autoIdx.length);
+    for (let c = 0; c < combos; c++) {
+      const trial = [...backs];
+      let q = c;
+      for (const i of autoIdx) {
+        trial[i] = quarter[q % 4];
+        q = Math.floor(q / 4);
       }
-      if (ok) ks.push(s);
+      const sc = evalPivots(trial).score;
+      if (sc > best.score + 1e-9) best = { score: sc, backs: trial };
     }
-    let use = ks;
-    if (spec.pivotCount === 1 && ks.length > 1) {
-      use = [ks[0]];
-      ls.push({ sign: ks[1], reason: "Joint forced to a single pin" });
-    }
-    kept.push(use);
-    lost.push(ls);
-    const frame = j === 0 && design.anchor.style === "fixed-outer";
-    configs.push(configFor(spec, use.length, j === 0, design.anchor.stackedBushings, frame));
+    for (const i of autoIdx) backs[i] = best.backs[i];
   }
+  const pivotEval = evalPivots(backs);
+  const kept = pivotEval.kept;
+  const lost = pivotEval.lost;
+  const configs: JointConfig[] = kept.map((use, j) =>
+    configFor(jointSpecs[j], use.length, j === 0, design.anchor.stackedBushings, j === 0 && design.anchor.style === "fixed-outer"),
+  );
 
   // ---- ring wall / width
   const tVals: number[] = [];
@@ -569,14 +647,37 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
       r.gapToChild === "auto" ? `Layout default running gap ${fmt(g)} mm` : `Gap locked at ${fmt(g)} mm`;
   }
 
+  const RECT = { kind: "rectangular" as const, fillet: 0, channelWidth: 0.4, channelDepth: 1 };
+  const tOf = (i: number, R: number) => (isCres[i] ? cresT(i, R, minTs[i]) : tVals[i]);
+  // crescents use their back section (flat faces) for the radius chain: inner clearance R - t_back
   const mkProf = (i: number, Ro: number): ProfileGeom =>
-    analyzeProfile({ section: specs[i].profile, Ro, t: tVals[i], w: wVals[i], overhangLimitDeg: L });
+    analyzeProfile({ section: isCres[i] ? RECT : specs[i].profile, Ro, t: tOf(i, Ro), w: wVals[i], overhangLimitDeg: L });
+  const cres: (CrescentGeom | null)[] = Array(N).fill(null);
+  const finalizeRing = (i: number) => {
+    tVals[i] = tOf(i, Ro[i]);
+    if (isCres[i]) {
+      cres[i] = cresGeom(i, Ro[i], tVals[i], backs[i]);
+      arcs[i] = cresArc(cres[i]!);
+      const c = specs[i].crescent;
+      prov[`ring.${i}.t`] =
+        specs[i].radialThickness === "auto"
+          ? `Crescent back thickness = max(${fmt(c.thicknessRatio, 2)} x R ${fmt(Ro[i])}, pivot minimum ${fmt(minTs[i])}) = ${fmt(tVals[i])} mm`
+          : `Crescent back thickness locked at ${fmt(tVals[i])} mm`;
+      prov[`ring.${i}.back`] = `${c.backAngle === "auto" ? "Auto" : "Set"}: back at ${fmt(backs[i] / DEG, 0)}° from the ring's own pivot axis. ${cres[i]!.note}`;
+    }
+  };
 
-  // zero-pose world rotations of every body -> platform "up"
+  // zero-pose world rotations of every body
   const worldR: Mat3[] = [];
   for (let j = 0; j < J; j++) worldR.push(j === 0 ? frames[0] : mulMM(worldR[j - 1], frames[j]));
   const platformBody = platformJoint ? N : N - 1;
-  const upBody = mulMV(transpose(worldR[platformBody]), EZ);
+  // the platform is made level at the gravity rest pose (from the previous pass; starts at the initial angles),
+  // so lopsided rings such as crescents still leave the ball level where the sculpture actually settles
+  const restGuess = bodyTransforms(
+    frames.map((F, j) => ({ frameInParent: F, fixed: jointSpecs[j].type === "fixed" })),
+    st.restAng,
+  );
+  const upBody = mulMV(transpose(restGuess[platformBody].R), EZ);
 
   // platform core (no spokes) for its envelope
   const platCore = resolvePlatform({
@@ -602,40 +703,48 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
   const envelopes: number[] = Array(N).fill(0);
   const jointHW: (JointHW | null)[] = Array(J).fill(null);
 
-  const ringSide = (i: number, tau: number, side: "parent" | "child"): SideGeom => {
+  const jointHWBy: Map<number, JointHW>[] = Array.from({ length: J }, () => new Map());
+
+  /** Radial stations of ring i along ring-local angle `ang` (and elevation tau for tilted axes). */
+  const ringSide = (i: number, tau: number, side: "parent" | "child", ang = 0): SideGeom => {
     const p = prof[i];
+    const g = cres[i];
+    if (g) {
+      const inner = g.innerAt(ang) ?? Ro[i] - g.tipWidth;
+      return { inner, outer: Ro[i], sagR: side === "parent" ? g.r : 0 };
+    }
     if (side === "child") return { inner: p.innerAtAxis, outer: p.outerAtAxis, sagR: 0 };
     const ext = tau === 0 ? ([p.innerAtAxis, p.outerAtAxis] as [number, number]) : (rayExtent(p.poly, tau) ?? [p.innerAtAxis, p.outerAtAxis]);
     const outer = specs[i].profile.kind === "channel" && tau === 0 ? Ro[i] : ext[1];
     return { inner: ext[0], outer, sagR: ext[0] };
   };
   const platformChild = (outer: number): SideGeom => ({ inner: outer - armT, outer, sagR: 0 });
+  /** The pivot that governs the joint summary: a failing one first, else the tightest. */
+  const pickPrimary = (m: Map<number, JointHW>): JointHW => {
+    const list = [...m.values()];
+    return list.find((h) => !h.pin.ok) ?? list.find((h) => !h.padsFit) ?? list.reduce((a, b) => (b.faceGap < a.faceGap ? b : a));
+  };
 
   const solveChildJoint = (j: number) => {
-    // joint j: parent ring j-1, child ring j or platform
+    // joint j: parent ring j-1, child ring j or platform; each kept pivot solved on its own side
     const p = j - 1;
     const tau = (jointSpecs[j].axisTiltOutOfPlane ?? 0) * DEG;
-    const parent = ringSide(p, tau, "parent");
-    const child = j < N ? ringSide(j, 0, "child") : platformChild(parent.inner - gaps[p]);
-    jointHW[j] = solveJointHardware(
-      configs[j],
-      jointSpecs[j],
-      parent,
-      child,
-      k,
-      hwSpec.pin.availableLengths,
-      1,
-      proc.surfaceTol,
-      proc.scaleTol,
-      thalf(hwSpec.washer.thickness),
-    );
+    const base = Math.atan2(axes[j][1], axes[j][0]);
+    const m = new Map<number, JointHW>();
+    for (const sgn of kept[j].length ? kept[j] : [1 as const]) {
+      const parent = ringSide(p, tau, "parent", base + (sgn < 0 ? Math.PI : 0));
+      const child = j < N ? ringSide(j, 0, "child", sgn > 0 ? 0 : Math.PI) : platformChild(parent.inner - gaps[p]);
+      m.set(
+        sgn,
+        solveJointHardware(configs[j], jointSpecs[j], parent, child, k, hwSpec.pin.availableLengths, 1, proc.surfaceTol, proc.scaleTol, thalf(hwSpec.washer.thickness)),
+      );
+    }
+    jointHWBy[j] = m;
+    jointHW[j] = pickPrimary(m);
   };
   const envelopeOfRing = (i: number) => {
     let e = prof[i].envelope;
-    if (i + 1 < J && jointHW[i + 1]) {
-      const hw = jointHW[i + 1]!;
-      e = Math.max(e, hw.stations.parentOuter + hw.protrusion);
-    }
+    if (i + 1 < J) for (const hw of jointHWBy[i + 1].values()) e = Math.max(e, hw.stations.parentOuter + hw.protrusion);
     return e;
   };
 
@@ -646,23 +755,27 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
       ? `Inside-out: innermost ring inner radius = platform arm outer ${fmt(platChildOuterMin)} + gap ${fmt(gaps[N - 1])}`
       : `Inside-out: innermost ring inner radius = platform envelope ${fmt(Ep)} + gap ${fmt(gaps[N - 1])}`;
     for (let i = N - 1; i >= 0; i--) {
-      Ro[i] = reqInner + tVals[i];
+      if (isCres[i] && specs[i].radialThickness === "auto")
+        Ro[i] = Math.max(reqInner + minTs[i], reqInner / (1 - Math.min(0.9, specs[i].crescent.thicknessRatio)));
+      else Ro[i] = reqInner + tVals[i];
       prof[i] = mkProf(i, Ro[i]);
       if (prof[i].innerClearance < reqInner - 1e-6) {
         Ro[i] += reqInner - prof[i].innerClearance;
         prof[i] = mkProf(i, Ro[i]);
       }
+      finalizeRing(i);
       if (i + 1 < J) solveChildJoint(i + 1);
       envelopes[i] = envelopeOfRing(i);
       prov[`ring.${i}.Ro`] =
         i === N - 1
-          ? `${specs[i].name} outer radius = inner clearance ${fmt(reqInner)} + wall ${fmt(tVals[i])} = ${fmt(Ro[i])} mm`
-          : `${specs[i].name} outer radius = child envelope ${fmt(envelopes[i + 1])} + gap ${fmt(gaps[i])} + wall ${fmt(tVals[i])} = ${fmt(Ro[i])} mm`;
+          ? `${specs[i].name} outer radius = inner clearance ${fmt(reqInner)} + ${isCres[i] ? "back thickness" : "wall"} ${fmt(tVals[i])} = ${fmt(Ro[i])} mm`
+          : `${specs[i].name} outer radius = child envelope ${fmt(envelopes[i + 1])} + gap ${fmt(gaps[i])} + ${isCres[i] ? "back thickness" : "wall"} ${fmt(tVals[i])} = ${fmt(Ro[i])} mm`;
       if (i > 0) reqInner = envelopes[i] + gaps[i - 1];
     }
   } else {
     Ro[0] = (design.layout.outerDiameter as number) / 2;
     prof[0] = mkProf(0, Ro[0]);
+    finalizeRing(0);
     prov["ring.0.Ro"] = `Outside-in: ring 0 outer radius = outer diameter / 2 = ${fmt(Ro[0])} mm`;
     for (let i = 1; i < N; i++) {
       const target = prof[i - 1].innerClearance - gaps[i - 1];
@@ -676,6 +789,7 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
         tVals[i] + 0.5,
       );
       prof[i] = mkProf(i, Ro[i]);
+      finalizeRing(i);
       const formula =
         specs[i].profile.kind === "spherical-band"
           ? "R_o = R_i,parent - g (spherical band)"
@@ -700,42 +814,51 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
   const gS = design.stand.standGap === "auto" ? design.layout.defaultRadialGap : design.stand.standGap;
   const p0 = prof[0];
   let maxX0 = p0.maxRadius;
-  if (J > 1 && jointHW[1]) {
+  if (J > 1) {
     const phi = jointSpecs[1].axisAngleInParent * DEG;
-    maxX0 = Math.max(maxX0, (jointHW[1].stations.parentOuter + jointHW[1].protrusion) * Math.abs(Math.cos(phi)));
+    for (const hw of jointHWBy[1].values()) maxX0 = Math.max(maxX0, (hw.stations.parentOuter + hw.protrusion) * Math.abs(Math.cos(phi)));
   }
   const Rsi = (isMeridian(standKind) ? Math.max(maxX0, envelopes[0]) : maxX0) + gS;
   prov["stand.inner"] = `Stand inner face along the anchor axis = ring 0 extent ${fmt(isMeridian(standKind) ? Math.max(maxX0, envelopes[0]) : maxX0)} + stand gap ${fmt(gS)} = ${fmt(Rsi)} mm`;
   const stackN = configs[0] === "cantilever" ? 2 : design.anchor.stackedBushings ? 2 : 1;
   const armWidth = design.stand.armWidth === "auto" ? Math.max(12, 2 * k.bossR + 4) : design.stand.armWidth;
   let armThickness = 6;
-  const solveAnchor = (ta: number) =>
-    solveJointHardware(
-      configs[0],
-      jointSpecs[0],
-      { inner: Rsi, outer: Rsi + ta, sagR: isMeridian(standKind) ? Rsi : 0 },
-      ringSide(0, 0, "child"),
-      k,
-      hwSpec.pin.availableLengths,
-      stackN,
-      proc.surfaceTol,
-      proc.scaleTol,
-      thalf(hwSpec.washer.thickness),
-      design.anchor.style !== "bottom-spindle",
-    );
+  const solveAnchor = (ta: number) => {
+    const m = new Map<number, JointHW>();
+    for (const sgn of kept[0].length ? kept[0] : [1 as const])
+      m.set(
+        sgn,
+        solveJointHardware(
+          configs[0],
+          jointSpecs[0],
+          { inner: Rsi, outer: Rsi + ta, sagR: isMeridian(standKind) ? Rsi : 0 },
+          ringSide(0, 0, "child", sgn > 0 ? 0 : Math.PI),
+          k,
+          hwSpec.pin.availableLengths,
+          stackN,
+          proc.surfaceTol,
+          proc.scaleTol,
+          thalf(hwSpec.washer.thickness),
+          design.anchor.style !== "bottom-spindle",
+        ),
+      );
+    return m;
+  };
+  const allOk = (m: Map<number, JointHW>) => [...m.values()].every((h) => h.pin.ok);
   if (design.stand.armThickness !== "auto") {
     armThickness = design.stand.armThickness;
-    jointHW[0] = solveAnchor(armThickness);
+    jointHWBy[0] = solveAnchor(armThickness);
   } else {
     let ta = configs[0] === "cantilever" || stackN > 1 ? Math.max(6, stackN * k.Lb + 1) : 6;
-    let hw = solveAnchor(ta);
-    for (let n = 0; n < 40 && !hw.pin.ok && configs[0] !== "frame" && configs[0] !== "none"; n++) {
+    let m = solveAnchor(ta);
+    for (let n = 0; n < 40 && !allOk(m) && configs[0] !== "frame" && configs[0] !== "none"; n++) {
       ta += 0.5;
-      hw = solveAnchor(ta);
+      m = solveAnchor(ta);
     }
     armThickness = ta;
-    jointHW[0] = hw;
+    jointHWBy[0] = m;
   }
+  jointHW[0] = pickPrimary(jointHWBy[0]);
   prov["stand.armThickness"] =
     design.stand.armThickness === "auto"
       ? `Stand arm thickness = thinnest (>= 6 mm) that fits a stocked pin and cap: ${fmt(armThickness)} mm`
@@ -754,6 +877,18 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
     4 /
     1000;
 
+  /** Crescent thickness at each pivot it carries (own and its child's), for the readout. */
+  const pivotThicknesses = (i: number, g: CrescentGeom) => {
+    const out: { angle: number; thickness: number; role: "own" | "child" }[] = [];
+    for (const sgn of kept[i] ?? []) out.push({ angle: sgn > 0 ? 0 : 180, thickness: g.thicknessAt(sgn > 0 ? 0 : Math.PI), role: "own" });
+    if (i + 1 < J)
+      for (const sgn of kept[i + 1]) {
+        const a = Math.atan2(axes[i + 1][1], axes[i + 1][0]) + (sgn < 0 ? Math.PI : 0);
+        out.push({ angle: ((wrapPi(a) / DEG) + 360) % 360, thickness: g.thicknessAt(a), role: "child" });
+      }
+    return out;
+  };
+
   const rings: ResolvedRing[] = [];
   for (let i = 0; i < N; i++) {
     const r = specs[i];
@@ -762,11 +897,13 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
     const densityFactor =
       mat.printed && proc.infill.shell > 0 ? fdmDensityFactor(tVals[i], wVals[i], proc.infill.shell, proc.infill.fraction) : 1;
     const arc = arcs[i];
-    let mass = revolvedMass(p.poly, arc.start, arc.end, mat.density * densityFactor);
-    // decoration windows
+    const g = cres[i];
+    // crescents: flat-faced prism of the plan outline; everything else: revolved profile
+    let mass = g ? extrudedMass(g.plan, p.zMin, p.zMax, mat.density * densityFactor) : revolvedMass(p.poly, arc.start, arc.end, mat.density * densityFactor);
+    // decoration windows (full and C rings only)
     const windows: WindowCut[] = [];
     const deco = r.decoration;
-    if (deco?.windows.enabled && deco.windows.count > 0) {
+    if (!g && deco?.windows.enabled && deco.windows.count > 0) {
       const n = deco.windows.count;
       const half = (deco.windows.angularWidth * DEG) / 2;
       const hz = ((p.zMax - p.zMin) * Math.min(0.9, Math.max(0.1, deco.windows.heightFraction))) / 2;
@@ -781,7 +918,7 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
     }
     // counterweight for C-rings
     let counterweight: ResolvedRing["counterweight"] = null;
-    if (!arc.full && r.arc.balance === "counterweighted" && mass.m > 0) {
+    if (!g && !arc.full && r.arc.balance === "counterweighted" && mass.m > 0) {
       const cxy = Math.hypot(mass.c[0], mass.c[1]);
       const Rm = Ro[i] - tVals[i] / 2;
       const delta = (k.bossR + r.arc.endMarginFromBoss + 4) / Rm;
@@ -829,6 +966,19 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
       material: r.material,
       counterweight,
       gapToChild: gaps[i],
+      plan: g ? g.plan : null,
+      crescent: g
+        ? {
+            back: g.back / DEG,
+            e: g.e,
+            r: g.r,
+            psiTip: g.psiTip / DEG,
+            tipWidth: g.tipWidth,
+            valid: g.valid,
+            note: g.note,
+            thicknessAtPivots: pivotThicknesses(i, g),
+          }
+        : null,
     });
   }
 
@@ -840,7 +990,7 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
     const a = axes[j];
     const childDirFor = (s: 1 | -1): Vec3 => [s, 0, 0];
     const pivots: PivotHardware[] = kept[j].map((s) => ({
-      ...hw.stations,
+      ...(jointHWBy[j].get(s) ?? hw).stations,
       sign: s,
       dirParent: scale(a, s),
       dirChild: childDirFor(s),
@@ -905,6 +1055,7 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
       ? null
       : {
           innerAtAxis: innermost.innerAtAxis,
+          innerAt: cres[N - 1] ? cres[N - 1]!.innerAt : undefined,
           Rmid: innermost.Rmid,
           arc: innermost.arc,
           avoidAngles: [0, Math.PI],
@@ -951,16 +1102,21 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
         bodyItems[jt.child].push(pointMass((pd * Math.PI * pv.childPadR ** 2 * pv.childPadH) / 1000, toChild(pv.childOuter + pv.childPadH / 2)));
     }
   }
+  // rings alone: their rest pose is an exact equilibrium of the whole sculpture once the platform is
+  // made level there (its weight then hangs straight below the center and exerts no torque)
+  const ringsOnlyMass = bodyItems.map((items) => combineMass(items));
   bodyItems[platformBody].push(platform.mass, platform.ballMass);
   const bodyMass = bodyItems.map((items) => combineMass(items));
 
   // ---- balance per joint (zero pose, world)
   const subassemblies: Subassembly[] = [];
-  const worldBody = bodyMass.map((m, b) => transformMass(m, worldR[b], [0, 0, 0]));
+  // balance is evaluated at the gravity rest pose (where the platform is level), not the zero pose
+  const poseR = restGuess.map((x) => x.R);
+  const worldBody = bodyMass.map((m, b) => transformMass(m, poseR[b], [0, 0, 0]));
   let ballastNext = st.ballast;
   for (let j = 0; j < J; j++) {
     const sub_ = combineMass(worldBody.slice(j));
-    const aW = j === 0 ? axes[0] : norm(mulMV(worldR[j - 1], axes[j]));
+    const aW = j === 0 ? axes[0] : norm(mulMV(poseR[j - 1], axes[j]));
     const c = sub_.c;
     const cPar = scale(aW, dot(c, aW));
     const cPerp = sub(c, cPar);
@@ -985,22 +1141,27 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
       dBelow: -A,
       offAxis: len(cPerp),
       axisVertical,
-      restAngle: rest / DEG,
+      restAngle: wrapPi((st.restAng[j] ?? 0) + rest) / DEG,
       inertiaAxis: I,
       period: !axisVertical && kStiff > 1e-9 && jointSpecs[j].type !== "fixed" ? 2 * Math.PI * Math.sqrt(I / kStiff) : null,
       status,
     });
   }
-  // auto ballast: innermost revolute, non-vertical joint carrying the platform
+  // auto ballast: sized on the joint that directly carries the platform. Outer joints carry heavier
+  // rings whose inertia would demand absurd ballast, so they are left to the platform's own offset.
   if (design.platform.ballast.enabled && design.platform.ballast.mass === "auto") {
     const T = design.platform.ballast.targetPeriod;
     const kappa = G_ACC * (T / (2 * Math.PI)) ** 2;
-    for (let j = platformBody; j >= 0; j--) {
+    const target = subassemblies[platformBody];
+    if (!target || target.axisVertical || jointSpecs[platformBody].type === "fixed") {
+      ballastNext = 0;
+      prov["platform.ballastSolve"] = "The platform's own joint has a vertical (or no) axis, so no ballast is needed for leveling; the platform's weight below the center keeps the outer joints stable.";
+    }
+    for (let j = platformBody; j >= platformBody && target && !target.axisVertical && jointSpecs[platformBody].type !== "fixed"; j--) {
       const s = subassemblies[j];
-      if (s.axisVertical || jointSpecs[j].type === "fixed") continue;
       // remove the current ballast from the subassembly, then solve for the mass that gives period T
       const ballastPosBody = scale(platform.up, -platform.ballast.offsetBelowCenter);
-      const pW = mulMV(worldR[platformBody], ballastPosBody);
+      const pW = mulMV(poseR[platformBody], ballastPosBody);
       const mb0 = platform.ballast.mass;
       const sub_ = combineMass(worldBody.slice(j));
       const without = subtractMass(sub_, pointMass(mb0, pW));
@@ -1025,11 +1186,41 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
   const energy = (ang: number[]) => {
     const X = bodyTransforms(chain, ang);
     let U = 0;
-    for (let b = 0; b < J; b++) U += bodyMass[b].m * mulMV(X[b].R, bodyMass[b].c)[2];
+    for (let b = 0; b < J; b++) U += ringsOnlyMass[b].m * mulMV(X[b].R, ringsOnlyMass[b].c)[2];
     return U;
   };
-  const restAng = Array(J).fill(0);
-  for (let sweep = 0; sweep < 3; sweep++) {
+  // continue from the previous rest pose (starts at the initial angles, so neutral joints keep them)
+  const restAng = st.restAng.slice(0, J);
+  while (restAng.length < J) restAng.push(0);
+  // If the initial pose is already a stable equilibrium of the whole sculpture with the platform level
+  // there (e.g. symmetric rings, or rings a hair top-heavy that the hanging platform keeps upright),
+  // keep it. Only lopsided designs (crescents, C-rings) need the rings-only search below.
+  const init = initialAngles(design).slice(0, J);
+  while (init.length < J) init.push(0);
+  const platMass = combineMass([platform.mass, platform.ballMass]);
+  const pDrop = Math.max(0, -dot(platform.up, platMass.c)); // platform CG distance below the center, along -up
+  const X0 = bodyTransforms(chain, init);
+  const platC0 = mulMV(transpose(X0[platformBody].R), [0, 0, -pDrop]); // body-frame CG if made level at the initial pose
+  const fullEnergy = (ang: number[]) => {
+    const X = bodyTransforms(chain, ang);
+    return energy(ang) + platMass.m * mulMV(X[platformBody].R, platC0)[2];
+  };
+  const hStep = 0.01;
+  const scaleE = Math.max(1, bodyMass.reduce((acc, bm) => acc + bm.m, 0) * 10);
+  const initStable = init.every((_, j) => {
+    if (jointSpecs[j].type === "fixed") return true;
+    const a = [...init];
+    const e0 = fullEnergy(a);
+    a[j] = init[j] + hStep;
+    const ep = fullEnergy(a);
+    a[j] = init[j] - hStep;
+    const em = fullEnergy(a);
+    const torque = (ep - em) / (2 * hStep);
+    const curv = (ep - 2 * e0 + em) / (hStep * hStep);
+    return Math.abs(torque) < 1e-4 * scaleE && curv > -1e-3 * scaleE;
+  });
+  if (initStable) for (let j = 0; j < J; j++) restAng[j] = init[j];
+  for (let sweep = 0; sweep < (initStable ? 0 : 3); sweep++) {
     for (let j = 0; j < J; j++) {
       if (jointSpecs[j].type === "fixed") continue;
       const lim = jointSpecs[j].type === "limited" && jointSpecs[j].limits ? jointSpecs[j].limits! : null;
@@ -1154,6 +1345,8 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
     model,
     next: {
       rMid: rings.map((r) => r.Rmid),
+      Ro: rings.map((r) => r.Ro),
+      restAng,
       protrusion: rings.map((r, i) => (i + 1 < J && jointHW[i + 1] ? Math.max(0, jointHW[i + 1]!.stations.parentOuter + jointHW[i + 1]!.protrusion - r.outerAtAxis) : 0)),
       ballast: ballastNext,
       cgHeight: totalCgHeight,

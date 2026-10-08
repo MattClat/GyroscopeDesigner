@@ -94,7 +94,7 @@ export const useStore = create<Store>((set, get) => ({
   mode: "design",
   theme: (localStorageGet("gd.theme") as "dark" | "light") ?? "dark",
   view: {
-    poseMode: "initial",
+    poseMode: "rest",
     angles: [],
     exploded: 0,
     section: { enabled: false, axis: "y", offset: 0, flip: false },
@@ -150,7 +150,7 @@ export const useStore = create<Store>((set, get) => ({
       ...(keepHistory ? {} : { past: [], future: [] }),
       selected: null,
       assembleStep: 0,
-      view: { ...get().view, angles: [], poseMode: "initial" },
+      view: { ...get().view, angles: [], poseMode: "rest" },
       ...derive(d, sweep),
     });
   },

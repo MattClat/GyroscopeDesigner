@@ -2,6 +2,7 @@
 // combined poses for multi-joint relative motion), surface samples of one body tested against the
 // signed distance field of another. Radius culling keeps it fast enough to run in a worker on demand.
 import { bodyTransforms } from "./kinematics";
+import { planSdf } from "./crescent";
 import { polygonSdf } from "./profiles";
 import type { ResolvedModel, StandPrimitive } from "./types";
 import type { Mat3, Vec3, Xform } from "./vec";
@@ -129,17 +130,42 @@ export function buildCollisionBodies(m: ResolvedModel, step = 1.2): CollisionBod
     const profLo = r.innerClearance - 0.5;
     const profHi = r.profileEnvelope + 0.5;
     const bounded = f.map((c) => ({ c, mid: scale(add(c.a, c.b), 0.5), R: len(sub(c.b, c.a)) / 2 + c.r + 0.5 }));
+    const plan = r.plan;
+    // crescents are flat-faced prisms of their plan outline; other rings are revolved profiles
+    const bodySdf = (p: Vec3) => {
+      if (plan) {
+        const dx = planSdf(plan, p[0], p[1]);
+        const dz = Math.max(r.zMin - p[2], p[2] - r.zMax);
+        return Math.hypot(Math.max(dx, 0), Math.max(dz, 0)) + Math.min(Math.max(dx, dz), 0);
+      }
+      const th = Math.atan2(p[1], p[0]);
+      return inArc(th) && !inWindow(th, p[2]) ? polygonSdf(r.poly, Math.hypot(p[0], p[1]), p[2]) : Infinity;
+    };
     const sdf: Sdf = (p) => {
       let d = Infinity;
       const rr = len(p);
-      if (rr >= profLo && rr <= profHi) {
-        const th = Math.atan2(p[1], p[0]);
-        if (inArc(th) && !inWindow(th, p[2])) d = polygonSdf(r.poly, Math.hypot(p[0], p[1]), p[2]);
-      }
+      if (rr >= profLo && rr <= profHi) d = bodySdf(p);
       for (const b of bounded) if (len(sub(p, b.mid)) <= b.R) d = Math.min(d, cylSdf(p, b.c));
       return d;
     };
     const pts: Vec3[] = [];
+    if (plan) {
+      // side walls: outline x height; faces: interior grid on top and bottom
+      const nz = Math.max(2, Math.ceil((r.zMax - r.zMin) / step));
+      for (let e = 0; e < plan.length; e++) {
+        const a = plan[e];
+        const b = plan[(e + 1) % plan.length];
+        const n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / step));
+        for (let q = 0; q < n; q++) {
+          const x = a[0] + ((b[0] - a[0]) * q) / n;
+          const y = a[1] + ((b[1] - a[1]) * q) / n;
+          for (let iz = 0; iz <= nz; iz++) pts.push([x, y, r.zMin + ((r.zMax - r.zMin) * iz) / nz]);
+        }
+      }
+      for (let x = -r.Ro; x <= r.Ro; x += step)
+        for (let y = -r.Ro; y <= r.Ro; y += step)
+          if (planSdf(plan, x, y) < 0) pts.push([x, y, r.zMin], [x, y, r.zMax]);
+    }
     // profile edge samples x angle samples
     const prof: [number, number][] = [];
     for (let e = 0; e < r.poly.length; e++) {
@@ -150,7 +176,7 @@ export function buildCollisionBodies(m: ResolvedModel, step = 1.2): CollisionBod
       for (let q = 0; q < n; q++) prof.push([a[0] + ((b[0] - a[0]) * q) / n, a[1] + ((b[1] - a[1]) * q) / n]);
     }
     const dth = Math.min(2 * DEG, step / r.Ro);
-    for (let th = arc.start; th < arc.end - 1e-9; th += dth) {
+    for (let th = arc.start; !plan && th < arc.end - 1e-9; th += dth) {
       const c = Math.cos(th);
       const s = Math.sin(th);
       for (const [rr, z] of prof) if (!inWindow(th, z)) pts.push([rr * c, rr * s, z]);

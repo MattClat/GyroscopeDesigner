@@ -160,6 +160,18 @@ export interface ResolvedRing {
   material: string;
   counterweight: { mass: number; pos: Vec3 } | null;
   gapToChild: number;
+  /** crescent rings: plan outline (x, y) extruded between zMin and zMax; null for revolved rings */
+  plan: P2[] | null;
+  crescent: {
+    back: number; // degrees, ring-local direction of the thickest point
+    e: number;
+    r: number;
+    psiTip: number; // degrees from the back to each tip
+    tipWidth: number;
+    valid: boolean;
+    note: string;
+    thicknessAtPivots: { angle: number; thickness: number; role: "own" | "child" }[];
+  } | null;
 }
 
 export interface PlatformResolved {

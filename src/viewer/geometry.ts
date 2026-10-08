@@ -154,8 +154,20 @@ function roundEnd(poly: P2[], a: number, dir: 1 | -1, Rm: number): THREE.BufferG
   return g;
 }
 
+/** Flat-faced crescent: the plan outline extruded between zMin and zMax. */
+function crescentGeometry(r: ResolvedRing): THREE.BufferGeometry {
+  const shape = new THREE.Shape(r.plan!.map(([x, y]) => new THREE.Vector2(x, y)));
+  const g = new THREE.ExtrudeGeometry(shape, { depth: r.zMax - r.zMin, bevelEnabled: false, curveSegments: 1 });
+  g.translate(0, 0, r.zMin);
+  const out = g.index ? g.toNonIndexed() : g;
+  if (out.getAttribute("uv")) out.deleteAttribute("uv");
+  out.computeVertexNormals();
+  return out;
+}
+
 /** Full ring solid for display, with C-ring ends and window cut-outs. */
 export function ringGeometry(r: ResolvedRing): THREE.BufferGeometry {
+  if (r.plan) return crescentGeometry(r);
   const parts: THREE.BufferGeometry[] = [];
   const a0 = r.arc.start;
   const a1 = r.arc.end;

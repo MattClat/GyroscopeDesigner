@@ -9,7 +9,43 @@ export interface Preset {
   make: () => GyroDesign;
 }
 
+/** Two crescents: a big one held by its back, a small one pinned at the big one's sides, facing it. */
+function moon(name: string, style: "side-cantilever" | "pendant"): GyroDesign {
+  const d = createDesign(2, name);
+  const [big, small] = d.rings;
+  big.name = "Big crescent";
+  small.name = "Small crescent";
+  for (const [r, ratio] of [
+    [big, 0.28],
+    [small, 0.32],
+  ] as const) {
+    r.shape = "crescent";
+    r.profile = defaultProfile("rectangular");
+    r.profile.fillet = 0;
+    r.crescent = { thicknessRatio: ratio, coverage: 250, backAngle: "auto", tipWidth: 2 };
+  }
+  d.appearance.partColors[big.id] = "#d4a94f";
+  d.appearance.partColors[small.id] = "#c9c4b8";
+  d.anchor.style = style;
+  d.anchor.joint.thrust = "washer";
+  // side cantilever: stand the big crescent upright (it is balanced on its back, so it stays put)
+  if (style === "side-cantilever") d.anchor.joint.initialAngle = 90;
+  return d;
+}
+
 export const PRESETS: Preset[] = [
+  {
+    id: "moon",
+    name: "Moon (two crescents)",
+    description: "Big crescent held by its back on an L-arm, small crescent pinned at its sides, facing it.",
+    make: () => moon("Moon gyroscope", "side-cantilever"),
+  },
+  {
+    id: "moon-pendant",
+    name: "Moon pendant",
+    description: "The two crescents hung from the big crescent's back.",
+    make: () => moon("Moon pendant", "pendant"),
+  },
   {
     id: "classic-3",
     name: "Classic 3-axis gimbal",

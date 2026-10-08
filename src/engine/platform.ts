@@ -15,7 +15,15 @@ export interface PlatformInput {
   up: Vec3;
   body: number;
   /** innermost ring, to attach spokes; null for an own-joint platform */
-  ring: { innerAtAxis: number; Rmid: number; arc: ArcResolved; avoidAngles: number[]; bossR: number } | null;
+  ring: {
+    innerAtAxis: number;
+    /** inner edge distance by angle for non-circular (crescent) rings */
+    innerAt?: (a: number) => number | null;
+    Rmid: number;
+    arc: ArcResolved;
+    avoidAngles: number[];
+    bossR: number;
+  } | null;
   /** own-joint platform: radial stations of the pivot boss along +/-X */
   arm: { outer: number; inner: number; bossR: number } | null;
 }
@@ -88,8 +96,13 @@ export function resolvePlatform(inp: PlatformInput): PlatformResolved {
     const kind = inp.ballast.kind;
     const density =
       kind === "dense-infill" ? mat.density * (1 - process.infill.fraction) : inp.ballast.density * inp.ballast.packing;
-    volume = (ballastMass / Math.max(density, 0.05)) * 1000; // mm^3
     const rp = Math.max(4, Math.min(plate.r - 1.2, 10));
+    // the pocket stays compact under the seat: cap its depth and the ballast that fits
+    const maxDepth = 12;
+    const maxMass = (Math.PI * rp * rp * maxDepth * Math.max(density, 0.05)) / 1000;
+    const capped = ballastMass > maxMass + 1e-9;
+    if (capped) ballastMass = maxMass;
+    volume = (ballastMass / Math.max(density, 0.05)) * 1000; // mm^3
     const h = Math.max(1, volume / (Math.PI * rp * rp));
     const wall = 1.2;
     let z1 = plate.z0;
@@ -100,7 +113,9 @@ export function resolvePlatform(inp: PlatformInput): PlatformResolved {
     const z0 = z1 - h - 1.0;
     pocket = { r: rp, z0, z1, wall };
     ballastZ = z1 - h / 2;
-    ballastNote = autoMass
+    ballastNote = capped
+      ? `Ballast capped at ${ballastMass.toFixed(1)} g (what fits a ${maxDepth} mm pocket).`
+      : autoMass
       ? `Auto ballast ${ballastMass.toFixed(1)} g sized for a ${spec.ballast.targetPeriod.toFixed(2)} s platform period.`
       : `Ballast ${ballastMass.toFixed(1)} g (fixed).`;
   }
@@ -136,7 +151,8 @@ export function resolvePlatform(inp: PlatformInput): PlatformResolved {
     const use = stem ? [ok[0]] : ok;
     const sr = stem ? Math.max(2.5, spec.spokeWidth / 2 + 1) : spec.spokeWidth / 2;
     for (const al of use) {
-      const P: Vec3 = [Ri * Math.cos(al), Ri * Math.sin(al), 0];
+      const rIn = ring.innerAt ? (ring.innerAt(al) ?? ring.innerAtAxis) + 0.6 : Ri;
+      const P: Vec3 = [rIn * Math.cos(al), rIn * Math.sin(al), 0];
       const horiz = sub(P, scale(u, dot(P, u)));
       const dir = len(horiz) > 1e-6 ? norm(horiz) : e1;
       const S = add(scale(dir, Math.max(plate.r - 1, 2)), scale(u, plate.z1 - 1));

@@ -15,7 +15,7 @@ import type {
   StandSpec,
   WasherSpec,
 } from "./schema";
-import { SCHEMA_VERSION } from "./schema";
+import { DEFAULT_CRESCENT, SCHEMA_VERSION } from "./schema";
 
 // ---------------------------------------------------------------- materials
 
@@ -325,6 +325,8 @@ export function defaultRing(index: number, over: Partial<RingSpec> = {}): RingSp
   return {
     id: newId("ring"),
     name: `Ring ${index}`,
+    shape: "annulus",
+    crescent: { ...DEFAULT_CRESCENT },
     profile: defaultProfile(),
     radialThickness: "auto",
     axialWidth: "auto",

@@ -190,9 +190,29 @@ export const DecorationSpec = z.object({
 });
 export type DecorationSpec = z.infer<typeof DecorationSpec>;
 
+/**
+ * Crescent ("moon") ring: flat faces, outer edge concentric with the gyro center, inner edge an
+ * offset circle, so the ring is thickest at its back and tapers to rounded tips.
+ */
+export const CrescentSpec = z.object({
+  /** back (thickest) radial thickness as a fraction of the outer radius */
+  thicknessRatio: num,
+  /** angular span between the tips, degrees, measured at the outer edge */
+  coverage: num,
+  /** direction of the back in the ring's local frame (0 = own pivot axis); auto picks the best pin layout */
+  backAngle: AutoNum,
+  /** minimum tip width; tips are truncated where the crescent gets thinner and rounded */
+  tipWidth: num,
+});
+export type CrescentSpec = z.infer<typeof CrescentSpec>;
+
+export const DEFAULT_CRESCENT: CrescentSpec = { thicknessRatio: 0.28, coverage: 250, backAngle: "auto", tipWidth: 2 };
+
 export const RingSpec = z.object({
   id: z.string(),
   name: z.string(),
+  shape: z.enum(["annulus", "crescent"]).default("annulus"),
+  crescent: CrescentSpec.default(DEFAULT_CRESCENT),
   profile: CrossSection,
   radialThickness: AutoNum,
   axialWidth: AutoNum,
