@@ -106,6 +106,32 @@ export function assemblySequence(m: ResolvedModel): AssemblyStep[] {
     });
   }
   const j0 = m.joints[0];
+  if (m.moon) {
+    const cs = m.moon.crescents;
+    steps.push({
+      title: `Mount ${m.rings[0].name} between the crescents`,
+      detail: [
+        `Press ${cs.reduce((s, c) => s + c.pivot.bushings.length, 0)} bushings into the stand arms (they carry the crescents).`,
+        `Hold ${cs.map((c) => c.name).join(" and ")} against their arms with ${m.rings[0].name} between them, all pivots lined up on the axis.`,
+        ...cs.map(
+          (c) =>
+            `${c.name}: push a ${m.hw.d} x ${c.pin.stockLength ?? "?"} mm pin from outside through the arm bushing(s), glue it through the crescent's back, and on into ${m.rings[0].name}'s bushing. Fit the collar with a ${m.design.moon![c.key].axialFloat.toFixed(2)} mm shim.`,
+        ),
+        "Spin each crescent and the inner gimbal separately: all three turn on the same axis.",
+      ],
+      visible: allBodies,
+      showStand: true,
+      showBall: false,
+      moving: 0,
+      hardware: {
+        bushings: cs.reduce((s, c) => s + c.pivot.bushings.length, 0),
+        pins: cs.length,
+        washers: 0,
+        caps: 0,
+        collars: cs.filter((c) => c.pivot.collar).length,
+      },
+    });
+  } else
   steps.push({
     title: `Mount ${m.rings[0].name} in the stand`,
     detail: [

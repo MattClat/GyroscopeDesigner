@@ -19,6 +19,7 @@ export interface RuleDef {
 export const RULES: RuleDef[] = [
   { id: "ENV-01", rule: "Child envelope clears the parent's inner surface by the running gap at all angles (analytic)", severity: "error" },
   { id: "ENV-02", rule: "Sampled sweep: every joint stepped through its range, interference test", severity: "error" },
+  { id: "ENV-04", rule: "Moon crescents clear each other and the inner gimbal at every angle about the shared axis", severity: "error" },
   { id: "ENV-03", rule: "Features inside a joint's axis zone are bodies of revolution about that axis", severity: "error" },
   { id: "FIT-01", rule: "Pin-to-bore running clearance after bushing press >= 0.005 mm worst case", severity: "error/warning" },
   { id: "FIT-02", rule: "Axial float within 0.1 to 0.6 mm worst case", severity: "warning" },
@@ -42,6 +43,7 @@ export const RULES: RuleDef[] = [
   { id: "ARC-02", rule: "C-ring ends keep at least the end margin of material past the nearest pivot boss", severity: "error" },
   { id: "ARC-03", rule: "Single-pin joints use stacked bushings, a collar, and pass bending / edge-pressure checks", severity: "error" },
   { id: "GEO-01", rule: "Pivot bosses on the same ring don't overlap", severity: "error" },
+  { id: "GEO-02", rule: "Moon crescents need a two-sided horizontal anchor (side trunnion)", severity: "error" },
   { id: "LIM-01", rule: "Ring count is between 1 and 5", severity: "error" },
 ];
 
@@ -111,9 +113,107 @@ export function runDrc(m: ResolvedModel, sweep?: SweepResult | null): DrcResult 
       fix: d.rings.length > MAX_RINGS ? { label: `Remove rings beyond ${MAX_RINGS}`, apply: (x) => void x.rings.splice(MAX_RINGS) } : undefined,
     });
 
+  // ---------------- moon crescents on the anchor axis
+  const moon = m.moon;
+  if (moon) {
+    if (d.rings.length > 3)
+      add({
+        key: "LIM-01:moon",
+        rule: "LIM-01",
+        severity: "error",
+        message: `With the moon crescents, the inner gimbal takes 1 to 3 rings (has ${d.rings.length}).`,
+        measured: `${d.rings.length}`,
+        limit: "1–3",
+        parts: [],
+        fix: { label: "Keep the inner 3 rings", apply: (x) => void x.rings.splice(0, x.rings.length - 3) },
+      });
+    if (d.anchor.style !== "side-trunnion")
+      add({
+        key: "GEO-02",
+        rule: "GEO-02",
+        severity: "error",
+        message: "The crescents are pinned at both ends of the anchor axis, which needs the side-trunnion anchor.",
+        parts: ["stand"],
+        fix: { label: "Use the side-trunnion anchor", apply: (x) => void ((x.anchor.style = "side-trunnion"), (x.stand.kind = "auto")) },
+      });
+    const g = d.layout.defaultRadialGap;
+    if (moon.clearance.min < Math.max(proc.gapRange[0] / 2, Math.min(g, 1)))
+      add({
+        key: "ENV-04:tips",
+        rule: "ENV-04",
+        severity: "error",
+        message: `The two crescents can touch near x = ${moon.clearance.x} mm as they turn (gap ${f2(moon.clearance.min)} mm): their tips overlap along the axis at similar radii.`,
+        measured: `${f2(moon.clearance.min)} mm`,
+        limit: `≥ ${f2(Math.max(proc.gapRange[0] / 2, Math.min(g, 1)))} mm`,
+        parts: moon.crescents.map((c) => c.id),
+        fix: { label: "Shorten the small crescent's tip span by 15°", apply: (x) => void (x.moon!.small.coverage = Math.max(120, x.moon!.small.coverage - 15)) },
+      });
+    for (const c of moon.crescents) {
+      const spec = d.moon![c.key];
+      const inner = c.ring.innerClearance;
+      const need = m.rings[0].envelope + g;
+      if (inner < need - 0.01)
+        add({
+          key: `ENV-04:${c.key}`,
+          rule: "ENV-04",
+          severity: "error",
+          message: `${c.name}: its back (inner edge ${f2(inner)} mm from center) doesn't clear the inner gimbal's ${f2(m.rings[0].envelope)} mm envelope by the ${f2(g)} mm gap.`,
+          measured: `${f2(inner)} mm`,
+          limit: `≥ ${f2(need)} mm`,
+          parts: [c.id],
+          fix: { label: "Let its radius size itself", apply: (x) => void (x.moon![c.key].radius = "auto") },
+        });
+      if (!c.pin.ok)
+        add({
+          key: `FIT-03:${c.key}`,
+          rule: "FIT-03",
+          severity: "error",
+          message: `${c.name}: ${c.pin.note}`,
+          parts: [c.id],
+          fix: {
+            label: `Add ${Math.round(c.pin.ideal)} mm pins to the stocked lengths`,
+            apply: (x) => {
+              const L = Math.round(c.pin.ideal);
+              if (!x.hardware.pin.availableLengths.includes(L)) x.hardware.pin.availableLengths.push(L);
+              x.hardware.pin.availableLengths.sort((a, b) => a - b);
+            },
+          },
+        });
+      const fl = c.axialFloat;
+      if (fl.worstMin < 0.1 - 1e-9 || fl.worstMax > 0.6 + 1e-9)
+        add({
+          key: `FIT-02:${c.key}`,
+          rule: "FIT-02",
+          severity: "warning",
+          message: `${c.name} on its stand arm: axial float ${f2(fl.worstMin)}–${f2(fl.worstMax)} mm worst case.`,
+          measured: `${f2(fl.worstMin)}–${f2(fl.worstMax)} mm`,
+          limit: "0.10–0.60 mm",
+          parts: [c.id],
+        });
+      const bv = proc.buildVolume;
+      if (2 * c.ring.Ro > Math.max(bv.x, bv.y))
+        add({
+          key: `MFG-04:${c.key}`,
+          rule: "MFG-04",
+          severity: "error",
+          message: `${c.name} (R${f2(c.ring.Ro, 1)}) may not fit the ${bv.x} x ${bv.y} mm bed.`,
+          parts: [c.id],
+        });
+      if (spec.thicknessRatio * c.ring.Ro < m.hw.Lb + proc.floorMin)
+        add({
+          key: `MFG-02:${c.key}`,
+          rule: "MFG-02",
+          severity: "info",
+          message: `${c.name}: back thickness raised to ${f2(c.ring.t)} mm so the axle pin has room.`,
+          parts: [c.id],
+        });
+    }
+  }
+
   // ---------------- ENV-01 / gap range
   for (const jt of m.joints) {
     if (jt.config === "frame") continue;
+    if (moon && jt.index === 0) continue; // ring 0 sits between the crescents: ENV-04 above
     const c = jt.envelopeClearance;
     const gap = jt.index === 0 ? m.stand.gap : m.rings[jt.index - 1]?.gapToChild ?? d.layout.defaultRadialGap;
     const floor = proc.gapRange[0] / 2;

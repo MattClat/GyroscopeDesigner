@@ -293,6 +293,7 @@ export const StandKind = z.enum([
   "hanger",
   "wall-plate",
   "legs",
+  "twin-l-arms",
 ]);
 export type StandKind = z.infer<typeof StandKind>;
 
@@ -351,6 +352,39 @@ export const DrcOverride = z.object({
 });
 export type DrcOverride = z.infer<typeof DrcOverride>;
 
+/**
+ * One of the two moon crescents mounted on the anchor (red) axis. It is pinned at its back: a single pin,
+ * glued through the crescent's back, turns in the stand arm's bushing on the outside and carries the
+ * first inner gimbal ring's bushing on the inside.
+ */
+export const MoonCrescentSpec = z.object({
+  name: z.string(),
+  /** outer radius at the back (farthest point from the center); auto = just clears the inner gimbal */
+  radius: AutoNum,
+  thicknessRatio: num,
+  coverage: num,
+  offset: num,
+  tipWidth: num,
+  type: z.enum(["revolute", "limited", "fixed"]),
+  limits: z.object({ min: num, max: num }).optional(),
+  initialAngle: num,
+  axialFloat: num,
+  material: MaterialId,
+});
+export type MoonCrescentSpec = z.infer<typeof MoonCrescentSpec>;
+
+/** Two crescents turning independently on the anchor axis, with the gimbal rings inside them. */
+export const MoonSpec = z.object({
+  enabled: z.boolean(),
+  big: MoonCrescentSpec,
+  small: MoonCrescentSpec,
+  /** which side of the axis the big crescent's back sits on (the small one takes the other) */
+  bigSide: z.enum(["-X", "+X"]),
+  /** bushings per stand-arm pivot */
+  standBushings: z.union([z.literal(1), z.literal(2)]),
+});
+export type MoonSpec = z.infer<typeof MoonSpec>;
+
 export const GyroDesign = z.object({
   schemaVersion: z.literal(SCHEMA_VERSION),
   meta: z.object({
@@ -367,6 +401,7 @@ export const GyroDesign = z.object({
   platform: PlatformSpec,
   anchor: AnchorSpec,
   stand: StandSpec,
+  moon: MoonSpec.optional(),
   simulation: SimParams,
   appearance: AppearanceSpec,
   drcOverrides: z.array(DrcOverride),

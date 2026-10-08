@@ -1,5 +1,5 @@
 // Starting-point designs. Every preset must pass DRC with no errors (tests/presets.test.ts).
-import { createDesign, defaultJoint, defaultProfile } from "./defaults";
+import { createDesign, defaultJoint, defaultMoon, defaultProfile } from "./defaults";
 import { resolve } from "../engine/resolver";
 import { freeSwingRange } from "../engine/sweep";
 import type { GyroDesign } from "./schema";
@@ -50,7 +50,32 @@ function moonOffset(): GyroDesign {
   return d;
 }
 
+/** Crescents on the red axis, each pinned at its back; the gimbal rings inside level the ball. */
+function moonAxis(rings = 2): GyroDesign {
+  const d = createDesign(rings, "Moon on the axis");
+  d.rings.forEach((r, i) => {
+    r.name = ["Ring A", "Ring B", "Ring C"][i];
+    r.profile = defaultProfile("rectangular");
+  });
+  d.moon = defaultMoon();
+  d.moon.enabled = true;
+  // stand everything upright in the display plane, like the sketch
+  d.moon.big.initialAngle = 90;
+  d.moon.small.initialAngle = 90;
+  d.anchor.joint.initialAngle = 90;
+  d.appearance.partColors["moon-big"] = "#d4a94f";
+  d.appearance.partColors["moon-small"] = "#c9c4b8";
+  d.rings.forEach((r) => (d.appearance.partColors[r.id] = "#7d8794"));
+  return d;
+}
+
 export const PRESETS: Preset[] = [
+  {
+    id: "moon-axis",
+    name: "Moon on the axis + inner gimbal",
+    description: "Both crescents turn freely on the horizontal axis, pinned at their backs; two full rings inside keep the ball level.",
+    make: () => moonAxis(2),
+  },
   {
     id: "moon",
     name: "Moon (two crescents)",

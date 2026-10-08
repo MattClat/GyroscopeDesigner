@@ -7,6 +7,7 @@ import { freeSwingRange } from "../engine/sweep";
 import type { ArcResolved, ResolvedModel } from "../engine/types";
 import { DEG } from "../engine/vec";
 import {
+  defaultMoon,
   defaultRing,
   HARDWARE_LIBRARY,
   MATERIALS,
@@ -14,7 +15,7 @@ import {
   RING_PALETTE,
 } from "../model/defaults";
 import { PRESETS } from "../model/presets";
-import type { AnchorStyle, GyroDesign, JointSpec, MaterialId, ProfileKind, RingSpec, StandKind } from "../model/schema";
+import type { AnchorStyle, GyroDesign, JointSpec, MaterialId, MoonCrescentSpec, ProfileKind, RingSpec, StandKind } from "../model/schema";
 import { MAX_RINGS } from "../model/schema";
 import { useStore } from "../store/designStore";
 import { AngleDial, AutoField, CheckField, NumField, Row, Section, SelectField, Sub, TextField, TolField } from "./fields";
@@ -50,7 +51,70 @@ const STAND_LABEL: Record<StandKind, string> = {
   hanger: "Hanger",
   "wall-plate": "Wall plate",
   legs: "Legs / base socket",
+  "twin-l-arms": "Twin L-arms",
 };
+
+function MoonCrescentFields({ which }: { which: "big" | "small" }) {
+  const d = useStore((s) => s.design);
+  const model = useStore((s) => s.model);
+  const upd = useStore((s) => s.update);
+  const spec = d.moon![which];
+  const c = model.moon?.crescents.find((x) => x.key === which);
+  const set = (fn: (x: Draft<MoonCrescentSpec>) => void, key?: string) => upd((x) => fn(x.moon![which]), key);
+  const id = `moon-${which}`;
+  return (
+    <Sub title={spec.name}>
+      <TextField label="Name" value={spec.name} onChange={(v) => set((x) => void (x.name = v), `mn${which}`)} />
+      <AutoField
+        label="Back radius"
+        value={spec.radius}
+        resolved={c?.ring.Ro ?? 0}
+        step={0.5}
+        onChange={(v) => set((x) => void (x.radius = v), `mr${which}`)}
+        prov={model.provenance[`moon.${which}.R`]}
+      />
+      <NumField label="Back thickness" value={spec.thicknessRatio} unit="× R" step={0.01} digits={2} min={0.08} max={0.6} onChange={(v) => set((x) => void (x.thicknessRatio = v), `mt${which}`)} />
+      <Row label="Tip span" unit="°">
+        <input type="range" min={110} max={300} step={1} value={spec.coverage} onChange={(e) => set((x) => void (x.coverage = +e.target.value), `mc${which}`)} />
+        <span className="val">{spec.coverage}</span>
+      </Row>
+      <NumField label="Offset" value={spec.offset} unit="× R" step={0.01} digits={2} min={0} max={0.3} onChange={(v) => set((x) => void (x.offset = v), `mo${which}`)} prov="Shifts the outer circle toward the back: an off-center moon." />
+      <NumField label="Tip width" value={spec.tipWidth} unit="mm" step={0.25} digits={2} min={0.8} onChange={(v) => set((x) => void (x.tipWidth = v), `mw${which}`)} />
+      <SelectField
+        label="Motion"
+        value={spec.type}
+        options={[
+          { value: "revolute", label: "Spins freely" },
+          { value: "limited", label: "Limited (printed stops)" },
+          { value: "fixed", label: "Fixed" },
+        ]}
+        onChange={(v) =>
+          set((x) => {
+            x.type = v;
+            if (v === "limited" && !x.limits) x.limits = { min: -90, max: 90 };
+          })
+        }
+      />
+      {spec.type === "limited" && spec.limits && (
+        <Row label="Limits" unit="°">
+          <input className="num" type="number" value={spec.limits.min} onChange={(e) => set((x) => void (x.limits!.min = +e.target.value), `ml0${which}`)} />
+          <input className="num" type="number" value={spec.limits.max} onChange={(e) => set((x) => void (x.limits!.max = +e.target.value), `ml1${which}`)} />
+        </Row>
+      )}
+      <NumField label="Initial angle" value={spec.initialAngle} unit="°" step={5} digits={1} onChange={(v) => set((x) => void (x.initialAngle = v), `mi${which}`)} />
+      <NumField label="Axial float" value={spec.axialFloat} unit="mm" step={0.05} digits={2} min={0} onChange={(v) => set((x) => void (x.axialFloat = v), `mf${which}`)} />
+      <SelectField label="Material" value={spec.material} options={MATERIAL_OPTS} onChange={(v) => set((x) => void (x.material = v))} />
+      <Row label="Color">
+        <input type="color" value={d.appearance.partColors[id] ?? (which === "big" ? "#d4a94f" : "#c9c4b8")} onChange={(e) => upd((x) => void (x.appearance.partColors[id] = e.target.value), `mcol${which}`)} />
+      </Row>
+      {c && (
+        <div className="readout">
+          back R {c.ring.Ro.toFixed(1)} · t {c.ring.t.toFixed(1)} mm · axle pin {c.pin.stockLength ? `${model.hw.d}x${c.pin.stockLength}` : "none fits"} · arm {c.armThickness.toFixed(1)} mm · {c.mass.m.toFixed(1)} g
+        </div>
+      )}
+    </Sub>
+  );
+}
 
 function JointFields({ spec, set, j, model, isAnchor }: { spec: JointSpec; set: (fn: (s: Draft<JointSpec>) => void, key?: string) => void; j: number; model: ResolvedModel; isAnchor?: boolean }) {
   const jt = model.joints[j];
@@ -544,13 +608,84 @@ export function LeftPanel() {
       </Section>
 
       <Section
-        title={`Rings (${n})`}
+        title="Moon crescents"
+        defaultOpen={!!d.moon?.enabled}
+        badge={d.moon?.enabled ? <span className="badge ok">on</span> : undefined}
+      >
+        <CheckField
+          label="Crescents on the axis"
+          value={!!d.moon?.enabled}
+          prov="Two crescents turning independently on the anchor axis, each pinned at its back between a stand arm and the first gimbal ring. The gimbal rings inside do the leveling."
+          onChange={(v) =>
+            upd((x) => {
+              if (!x.moon) x.moon = defaultMoon();
+              x.moon.enabled = v;
+              if (v) {
+                x.anchor.style = "side-trunnion";
+                x.anchor.tilt = 0;
+                if (x.stand.kind !== "u-yoke" && x.stand.kind !== "twin-l-arms") x.stand.kind = "auto";
+                if (x.rings.length > 3) x.rings.splice(0, x.rings.length - 3);
+                x.rings.forEach((r) => {
+                  if (r.shape === "crescent") {
+                    r.shape = "annulus";
+                    r.radialThickness = "auto";
+                  }
+                });
+                x.appearance.partColors["moon-big"] ??= "#d4a94f";
+                x.appearance.partColors["moon-small"] ??= "#c9c4b8";
+              }
+            })
+          }
+        />
+        {d.moon?.enabled && (
+          <>
+            <SelectField
+              label="Big crescent side"
+              value={d.moon.bigSide}
+              options={[
+                { value: "-X", label: "Left (-X)" },
+                { value: "+X", label: "Right (+X)" },
+              ]}
+              onChange={(v) => upd((x) => void (x.moon!.bigSide = v))}
+            />
+            <SelectField
+              label="Stand"
+              value={d.stand.kind === "twin-l-arms" ? "twin-l-arms" : "u-yoke"}
+              options={[
+                { value: "u-yoke", label: "U-yoke" },
+                { value: "twin-l-arms", label: "Twin L-arms" },
+              ]}
+              onChange={(v) => upd((x) => void (x.stand.kind = v))}
+            />
+            <SelectField
+              label="Bushings per arm"
+              value={d.moon.standBushings}
+              options={[
+                { value: 2, label: "2 stacked (recommended)" },
+                { value: 1, label: "1" },
+              ]}
+              onChange={(v) => upd((x) => void (x.moon!.standBushings = v))}
+            />
+            <MoonCrescentFields which="big" />
+            <MoonCrescentFields which="small" />
+            {model.moon && (
+              <div className="readout">
+                Crescent-to-crescent clearance as they turn:{" "}
+                {Number.isFinite(model.moon.clearance.min) ? `${model.moon.clearance.min.toFixed(1)} mm (near x = ${model.moon.clearance.x} mm)` : "they never overlap along the axis"}
+              </div>
+            )}
+          </>
+        )}
+      </Section>
+
+      <Section
+        title={d.moon?.enabled ? `Inner gimbal rings (${n})` : `Rings (${n})`}
         defaultOpen
         right={
           <button
             className="add"
-            disabled={n >= MAX_RINGS}
-            title={n >= MAX_RINGS ? "Maximum 5 rings (LIM-01)" : "Add an inner ring"}
+            disabled={n >= (d.moon?.enabled ? 3 : MAX_RINGS)}
+            title={n >= (d.moon?.enabled ? 3 : MAX_RINGS) ? `Maximum ${d.moon?.enabled ? 3 : 5} rings` : "Add an inner ring"}
             onClick={() =>
               upd((x) => {
                 const r = defaultRing(x.rings.length);

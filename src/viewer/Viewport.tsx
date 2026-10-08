@@ -2,7 +2,7 @@ import { Canvas } from "@react-three/fiber";
 import { useState } from "react";
 import { runSweepTest } from "../store/sweepRunner";
 import { useStore } from "../store/designStore";
-import { poseAngles, Scene } from "./Scene";
+import { poseAngles, satPoseAngles, Scene } from "./Scene";
 import { useViewerCmd, type StdView } from "./viewerCmd";
 
 function Toggle({ on, onClick, children, title }: { on: boolean; onClick: () => void; children: React.ReactNode; title?: string }) {
@@ -24,6 +24,7 @@ export function Viewport() {
   const [showJoints, setShowJoints] = useState(true);
   const stale = sweep.status === "done" && sweep.forDesign !== design;
   const angles = poseAngles(model, view);
+  const satAngles = satPoseAngles(model, view);
   const R = model.outerDiameter / 2;
 
   return (
@@ -128,10 +129,35 @@ export function Viewport() {
                     onChange={(e) => {
                       const next = [...angles];
                       next[i] = +e.target.value;
-                      setView(() => ({ poseMode: "custom", angles: next }));
+                      setView(() => ({ poseMode: "custom", angles: next, satAngles }));
                     }}
                   />
                   <span className="jv">{fixed ? "fixed" : `${(angles[i] ?? 0).toFixed(0)}°`}</span>
+                </div>
+              );
+            })}
+            {(model.moon?.crescents ?? []).map((c, i) => {
+              const lo = c.limits?.min ?? -180;
+              const hi = c.limits?.max ?? 180;
+              return (
+                <div key={c.id} className="joint-row">
+                  <span className="jl" title={`${c.name} on the anchor axis`}>
+                    {c.name}
+                  </span>
+                  <input
+                    type="range"
+                    min={lo}
+                    max={hi}
+                    step={1}
+                    disabled={c.type === "fixed"}
+                    value={satAngles[i] ?? 0}
+                    onChange={(e) => {
+                      const next = [...satAngles];
+                      next[i] = +e.target.value;
+                      setView(() => ({ poseMode: "custom", angles, satAngles: next }));
+                    }}
+                  />
+                  <span className="jv">{c.type === "fixed" ? "fixed" : `${(satAngles[i] ?? 0).toFixed(0)}°`}</span>
                 </div>
               );
             })}

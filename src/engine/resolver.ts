@@ -2,7 +2,9 @@
 // Pure and synchronous; runs on every edit.
 import { BUSHING_ALLOW_PRESSURE, HARDWARE_DENSITY, MATERIALS } from "../model/defaults";
 import type { GyroDesign, JointSpec, RingSpec } from "../model/schema";
-import { resolveFits, snapPinLength, stack, thalf } from "./fits";
+import { resolveFits, stack, thalf } from "./fits";
+import { solveJointHardware, type Consts, type JointHW, type SideGeom } from "./joints";
+import { solveMoon, type MoonOutput } from "./moon";
 import { anchorFrame, anchorPivotSigns, bodyTransforms, childFrame, jointAxis } from "./kinematics";
 import {
   clipPolyZ,
@@ -25,13 +27,12 @@ import type {
   BomLine,
   JointConfig,
   MassProps,
-  PinChoice,
   PivotHardware,
   PlatformResolved,
   ResolvedJoint,
   ResolvedModel,
+  ResolvedMoon,
   ResolvedRing,
-  StackContributor,
   Subassembly,
   WindowCut,
 } from "./types";
@@ -85,303 +86,7 @@ function configFor(spec: JointSpec, pivotCount: number, isAnchor: boolean, stack
   return "captured";
 }
 
-export const CONFIG_LABEL: Record<JointConfig, string> = {
-  captured: "Captured pin",
-  "glued-pin": "Glued pin",
-  "double-bushing": "Double bushing",
-  "pin-in-child": "Pin in child",
-  cantilever: "Cantilever (1-pin)",
-  frame: "Fixed frame",
-  none: "No pivot possible",
-};
-
-interface Consts {
-  Lb: number;
-  ODb: number;
-  boreB: number;
-  d: number;
-  bossR: number;
-  capD: number;
-  capMin: number;
-  capGap: number;
-  tipGap: number;
-  collarT: number;
-  collarOD: number;
-  washerT: number;
-  washerOD: number;
-  washerRecess: number;
-  engageMin: number;
-  floorMin: number;
-}
-
-interface SideGeom {
-  inner: number;
-  outer: number;
-  /** radius of curvature of the parent's inner face at the pad (0 = flat) */
-  sagR: number;
-}
-
-interface JointHW {
-  stations: Omit<PivotHardware, "sign" | "dirParent" | "dirChild">;
-  axialGap: number;
-  faceGap: number;
-  padsFit: boolean;
-  pin: PinChoice;
-  protrusion: number;
-  floatStack: StackContributor[];
-  floatNominal: number;
-  bushingsPerPivot: number;
-  washersPerPivot: number;
-  notes: string[];
-}
-
-/** Axial stations and pin length for one pivot (both pivots of a joint are mirror images). */
-function solveJointHardware(
-  cfg: JointConfig,
-  spec: JointSpec,
-  parent: SideGeom,
-  child: SideGeom,
-  k: Consts,
-  pinLengths: number[],
-  stackedParent: number,
-  surfaceTol: number,
-  scaleTol: number,
-  washerHalf: number,
-  withCollar = true,
-): JointHW {
-  const notes: string[] = [];
-  const float = spec.axialFloat;
-  const axialGap = parent.inner - child.outer;
-  const useWasher = spec.thrust === "washer";
-  const washerEff = useWasher ? Math.max(0, k.washerT - k.washerRecess) : 0;
-  const parentPadR = useWasher ? Math.max(k.bossR, k.washerOD / 2 + 0.5) : k.bossR;
-  const childPadR = k.bossR;
-  let hp = 0;
-  let hc = 0;
-  let padsFit = true;
-  if (spec.thrust !== "none" && cfg !== "frame" && cfg !== "none") {
-    const sag = parent.sagR > 0 ? parent.sagR - Math.sqrt(Math.max(0, parent.sagR ** 2 - parentPadR ** 2)) : 0;
-    const hpMin = sag + 0.2;
-    const hcMin = 0.2;
-    const avail = axialGap - washerEff - float / 2;
-    if (avail >= hpMin + hcMin) {
-      const extra = avail - hpMin - hcMin;
-      hp = hpMin + extra / 2;
-      hc = hcMin + extra / 2;
-    } else {
-      padsFit = false;
-      hp = hpMin;
-      hc = hcMin;
-      notes.push(
-        `Gap at the pivot (${fmt(axialGap)} mm) is too small for thrust pads (${fmt(hpMin + hcMin)}) + washer (${fmt(washerEff)}) + half the float (${fmt(float / 2)}).`,
-      );
-    }
-  }
-  const faceGap = axialGap - hp - hc - washerEff;
-  const spf = parent.inner - hp;
-  const scf = child.outer + hc;
-  const Lb = k.Lb;
-  const bushings: PivotHardware["bushings"] = [];
-  let pin = { from: 0, to: 0, length: 0 };
-  let cap: PivotHardware["cap"] = null;
-  let collar: PivotHardware["collar"] = null;
-  let hub: PivotHardware["hub"] = null;
-  let floorThickness: number | null = null;
-  let childPinHole: PivotHardware["childPinHole"] = null;
-  let protrusion = 0;
-  let pinChoice: PinChoice = { stockLength: null, requiredMin: 0, requiredMax: 0, ideal: 0, ok: true, note: "No pin." };
-  let bushingsPerPivot = 0;
-  const lengths = [...pinLengths].sort((a, b) => a - b);
-
-  const childPocket = () => {
-    bushings.push({ owner: "child", from: scf - Lb, to: scf });
-    floorThickness = scf - Lb - child.inner;
-    bushingsPerPivot += 1;
-    return scf - Lb + k.tipGap;
-  };
-  const choose = (tip: number, endMin: number, endMax: number, what: string) => {
-    const lo = endMin - tip;
-    const hi = endMax - tip;
-    const L = snapPinLength(lengths, lo, hi, "max");
-    pinChoice = {
-      stockLength: L,
-      requiredMin: lo,
-      requiredMax: hi,
-      ideal: hi,
-      ok: L !== null,
-      note:
-        L !== null
-          ? `${what}: needs ${fmt(Math.max(lo, 0), 1)}–${fmt(hi, 1)} mm, stocked ${L} mm chosen.`
-          : `${what}: needs ${fmt(Math.max(lo, 0), 1)}–${fmt(hi, 1)} mm; no stocked length fits.`,
-    };
-    return L;
-  };
-
-  switch (cfg) {
-    case "captured":
-    case "glued-pin":
-    case "double-bushing": {
-      const tip = childPocket();
-      let endMin: number;
-      let endMax: number;
-      if (cfg === "captured") {
-        endMin = spf + k.engageMin;
-        endMax = parent.outer - k.capMin - k.capGap;
-      } else if (cfg === "glued-pin") {
-        endMin = Math.max(parent.outer - 1.0, spf + 1.5 * k.d);
-        endMax = parent.outer;
-      } else {
-        bushings.push({ owner: "parent", from: spf, to: spf + Lb });
-        bushingsPerPivot += 1;
-        endMin = spf + Lb;
-        endMax = parent.outer - k.capMin - k.capGap;
-        if (parent.outer - spf < Lb + k.capMin + k.capGap)
-          notes.push("Parent wall too thin for a through bushing plus cap.");
-      }
-      const L = choose(tip, endMin, endMax, CONFIG_LABEL[cfg]);
-      const end = tip + (L ?? Math.max(endMax - tip, 1));
-      pin = { from: tip, to: end, length: L ?? 0 };
-      if (cfg !== "glued-pin") cap = { from: end + k.capGap, to: parent.outer, diameter: k.capD };
-      break;
-    }
-    case "pin-in-child": {
-      for (let i = 0; i < stackedParent; i++) bushings.push({ owner: "parent", from: spf + i * Lb, to: spf + (i + 1) * Lb });
-      bushingsPerPivot += stackedParent;
-      const need = stackedParent * Lb;
-      const hubOuter = Math.max(parent.outer, spf + need);
-      if (hubOuter > parent.outer + 1e-6) hub = { from: parent.outer, to: hubOuter, radius: k.bossR };
-      const LeMin = 1.5 * k.d;
-      const LeMax = scf - child.inner - k.floorMin;
-      const endMin = hubOuter - 0.3;
-      const endMax = hubOuter + 1.0;
-      const endPref = hubOuter;
-      const lo = endMin - scf + LeMin;
-      const hi = endMax - scf + LeMax;
-      const ideal = endPref - scf + (LeMin + LeMax) / 2;
-      const L = LeMax >= LeMin ? snapPinLength(lengths, lo, hi, "closest", ideal) : null;
-      pinChoice = {
-        stockLength: L,
-        requiredMin: lo,
-        requiredMax: hi,
-        ideal,
-        ok: L !== null,
-        note:
-          L !== null
-            ? `Pin pressed ${fmt(LeMin, 1)}–${fmt(LeMax, 1)} mm into the child, end flush to +1 mm outside: stocked ${L} mm.`
-            : LeMax < LeMin
-              ? `Child wall too thin for a ${fmt(LeMin, 1)} mm blind pin hole.`
-              : `Needs ${fmt(lo, 1)}–${fmt(hi, 1)} mm; no stocked length fits.`,
-      };
-      const Lp = L ?? ideal;
-      const end = Math.min(Math.max(endPref, Math.max(endMin, scf - LeMax + Lp)), Math.min(endMax, scf - LeMin + Lp));
-      const tip = end - Lp;
-      pin = { from: tip, to: end, length: L ?? 0 };
-      childPinHole = { from: tip, to: scf };
-      protrusion = Math.max(0, end - parent.outer, hubOuter - parent.outer);
-      break;
-    }
-    case "cantilever": {
-      const nb = Math.max(2, stackedParent);
-      for (let i = 0; i < nb; i++) bushings.push({ owner: "parent", from: spf + i * Lb, to: spf + (i + 1) * Lb });
-      bushingsPerPivot += nb;
-      const hubOuter = Math.max(parent.outer, spf + nb * Lb);
-      if (hubOuter > parent.outer + 1e-6) hub = { from: parent.outer, to: hubOuter, radius: k.bossR };
-      const cFrom = hubOuter + float / 2;
-      const LeMin = Math.max(1.5 * k.d, 4.5);
-      const LeMax = scf - child.inner - k.floorMin;
-      // with a collar the pin ends inside it; without one (gravity-retained spindle) it ends inside the stack
-      const endMin = withCollar ? cFrom + 1.0 : spf + nb * Lb * 0.6;
-      const endMax = withCollar ? cFrom + k.collarT : Math.min(hubOuter, spf + nb * Lb) - 0.5;
-      if (withCollar) collar = { from: cFrom, to: cFrom + k.collarT, od: k.collarOD };
-      const lo = endMin - scf + LeMin;
-      const hi = endMax - scf + LeMax;
-      const ideal = endMax - 0.3 - scf + (LeMin + LeMax) / 2;
-      const L = LeMax >= LeMin ? snapPinLength(lengths, lo, hi, "closest", ideal) : null;
-      pinChoice = {
-        stockLength: L,
-        requiredMin: lo,
-        requiredMax: hi,
-        ideal,
-        ok: L !== null,
-        note:
-          L !== null
-            ? `Cantilever: pin fixed ${fmt(LeMin, 1)}+ mm in the child, ${nb} stacked bushings${withCollar ? ", collar outside" : ", gravity-retained"}: stocked ${L} mm.`
-            : LeMax < LeMin
-              ? `Child wall too thin for a ${fmt(LeMin, 1)} mm blind pin hole.`
-              : `Needs ${fmt(lo, 1)}–${fmt(hi, 1)} mm; no stocked length fits.`,
-      };
-      const Lp = L ?? ideal;
-      const end = Math.min(Math.max(endMax - 0.3, endMin, scf - LeMax + Lp), Math.min(endMax, scf - LeMin + Lp));
-      const tip = end - Lp;
-      pin = { from: tip, to: end, length: L ?? 0 };
-      childPinHole = { from: tip, to: scf };
-      protrusion = collar ? collar.to - parent.outer : Math.max(0, hubOuter - parent.outer);
-      if (!withCollar) notes.push("Gravity holds the child down on the thrust face; no collar.");
-      break;
-    }
-    case "frame":
-    case "none":
-      break;
-  }
-
-  const washer = useWasher && cfg !== "frame" && cfg !== "none" ? { from: scf, to: scf + k.washerT } : null;
-  // ---- axial float stack (total end play)
-  const floatStack: StackContributor[] = [];
-  let floatNominal = 0;
-  if (cfg === "cantilever") {
-    floatNominal = faceGap + float / 2;
-    floatStack.push(
-      { name: "Parent pad face", halfRange: surfaceTol },
-      { name: "Child pad face", halfRange: surfaceTol },
-      { name: "Hub outer face", halfRange: surfaceTol },
-      { name: "Collar placement (set with a shim)", halfRange: 0.05 },
-    );
-    if (useWasher) floatStack.push({ name: "Washer thickness", halfRange: washerHalf });
-  } else if (cfg !== "frame" && cfg !== "none") {
-    floatNominal = 2 * faceGap;
-    floatStack.push(
-      { name: "Parent pad faces (2)", halfRange: 2 * surfaceTol },
-      { name: "Child pad faces (2)", halfRange: 2 * surfaceTol },
-      // pads scale with their ring, so a correlated scale error only acts on the face gap itself
-      { name: "Printer scale on the face gaps", halfRange: scaleTol * 2 * Math.max(faceGap, 0) },
-    );
-    if (useWasher) floatStack.push({ name: "Washer thickness (2)", halfRange: 2 * washerHalf });
-  }
-
-  return {
-    stations: {
-      parentInner: parent.inner,
-      parentOuter: parent.outer,
-      childInner: child.inner,
-      childOuter: child.outer,
-      parentPadH: hp,
-      childPadH: hc,
-      parentPadFace: spf,
-      childPadFace: scf,
-      parentPadR,
-      childPadR,
-      washer,
-      bushings,
-      pin,
-      floorThickness,
-      cap,
-      collar,
-      hub,
-      parentProtrusion: protrusion,
-      childPinHole,
-    },
-    axialGap,
-    faceGap,
-    padsFit,
-    pin: pinChoice,
-    protrusion,
-    floatStack,
-    floatNominal,
-    bushingsPerPivot,
-    washersPerPivot: washer ? 1 : 0,
-    notes,
-  };
-}
+export { CONFIG_LABEL } from "./joints";
 
 // ---------------------------------------------------------------- main
 
@@ -870,7 +575,25 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
     return m;
   };
   const allOk = (m: Map<number, JointHW>) => [...m.values()].every((h) => h.pin.ok);
-  if (design.stand.armThickness !== "auto") {
+  const moonOn = !!design.moon?.enabled;
+  let moonOut: MoonOutput | null = null;
+  if (moonOn) {
+    // ring 0 turns on the two crescents' axle pins; the crescents turn in the stand arms
+    moonOut = solveMoon({
+      design,
+      k,
+      proc,
+      anchorFrame: A0,
+      ring0: ringSide(0, 0, "child", 0),
+      E0: envelopes[0],
+      gap: design.layout.defaultRadialGap,
+      standGap: gS,
+      lockedArmThickness: design.stand.armThickness === "auto" ? null : design.stand.armThickness,
+    });
+    Object.assign(prov, moonOut.prov);
+    jointHWBy[0] = moonOut.ring0HW;
+    armThickness = Math.max(...moonOut.armThickness);
+  } else if (design.stand.armThickness !== "auto") {
     armThickness = design.stand.armThickness;
     jointHWBy[0] = solveAnchor(armThickness);
   } else {
@@ -884,6 +607,7 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
     jointHWBy[0] = m;
   }
   jointHW[0] = pickPrimary(jointHWBy[0]);
+  if (moonOut) prov["stand.inner"] = `Stand arms sit outside each crescent's back by the stand gap ${fmt(gS)}: ${fmt(moonOut.standInner[0])} mm (-X), ${fmt(moonOut.standInner[1])} mm (+X)`;
   prov["stand.armThickness"] =
     design.stand.armThickness === "auto"
       ? `Stand arm thickness = thinnest (>= 6 mm) that fits a stocked pin and cap: ${fmt(armThickness)} mm`
@@ -1101,6 +825,7 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
       const toParent = (s: number) => scale(pv.dirParent, s);
       const toChild = (s: number) => scale(pv.dirChild, s);
       const addParent = (m: MassProps) => {
+        if (pv.parentBody) return; // a moon crescent holds it; counted in the crescent's own mass
         if (jt.parent < 0) standItems.push(transformMass(m, I3_, [0, 0, 0]));
         else bodyItems[jt.parent].push(m);
       };
@@ -1109,7 +834,7 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
         if (b.owner === "child") bodyItems[jt.child].push(pointMass(bushingMass, toChild(mid)));
         else addParent(pointMass(bushingMass, toParent(mid)));
       }
-      if (pv.pin.length > 0) {
+      if (pv.pin.length > 0 && !pv.parentBody) {
         const pm = pointMass(pinMassPerMm * pv.pin.length, toParent((pv.pin.from + pv.pin.to) / 2));
         if (jt.config === "pin-in-child" || jt.config === "cantilever")
           bodyItems[jt.child].push(pointMass(pm.m, toChild((pv.pin.from + pv.pin.to) / 2)));
@@ -1127,6 +852,12 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
         bodyItems[jt.child].push(pointMass((pd * Math.PI * pv.childPadR ** 2 * pv.childPadH) / 1000, toChild(pv.childOuter + pv.childPadH / 2)));
     }
   }
+  // moon crescents: their stand-arm bushings and arm pads belong to the stand
+  if (moonOut)
+    for (const c of moonOut.moon.crescents) {
+      const pv = c.pivot;
+      for (const b of pv.bushings) standItems.push(pointMass(bushingMass, scale(pv.dirParent, (b.from + b.to) / 2)));
+    }
   // rings alone: their rest pose is an exact equilibrium of the whole sculpture once the platform is
   // made level there (its weight then hangs straight below the center and exerts no torque)
   const ringsOnlyMass = bodyItems.map((items) => combineMass(items));
@@ -1295,11 +1026,13 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
     process: proc,
     kind: standKind,
     anchorFrame: A0,
-    innerAlongAxis: Rsi,
+    innerAlongAxis: moonOut ? Math.max(...moonOut.standInner) : Rsi,
+    innerBySide: moonOut ? moonOut.standInner : undefined,
+    armThicknessBySide: moonOut ? moonOut.armThickness : undefined,
     armThickness,
     armWidth,
     gap: gS,
-    E0: envelopes[0],
+    E0: moonOut ? Math.max(envelopes[0], moonOut.moon.sweepRadius) : envelopes[0],
     E1: N > 1 ? envelopes[1] : platform.envelope,
     ring0: { Rmid: rings[0].Rmid, zMin: rings[0].zMin, t: rings[0].t },
     cgHeightEstimate: st.cgHeight,
@@ -1316,14 +1049,17 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
   prov["layout.centerHeight"] = `Center height = base + stand + ring 0 clearance = ${fmt(centerHeight)} mm`;
   const standHw = combineMass(standItems);
   const standAll = combineMass([stand.mass, standHw]);
-  const total = combineMass([...worldBody, standAll]);
+  const moonWorld = moonOut
+    ? moonOut.moon.crescents.map((c) => transformMass(c.mass, mulMM(A0, rotX(c.restAngle * DEG)), [0, 0, 0]))
+    : [];
+  const total = combineMass([...worldBody, ...moonWorld, standAll]);
   const totalCgHeight = total.c[2] + centerHeight;
   const tipOverAngle = stand.base ? Math.atan(stand.footprintRadius / Math.max(totalCgHeight, 1)) / DEG : null;
 
   // ---- BOM
-  const bom = buildBom(design, rings, joints, platform, stand, platformJoint, N);
+  const bom = buildBom(design, rings, joints, platform, stand, platformJoint, N, moonOut?.moon ?? null);
 
-  const outerDiameter = 2 * Math.max(...rings.map((r) => r.Ro));
+  const outerDiameter = 2 * Math.max(...rings.map((r) => r.Ro), ...(moonOut ? moonOut.moon.crescents.map((c) => c.ring.Ro) : []));
   prov["layout.outerDiameter"] = outsideIn
     ? `Outer diameter locked at ${fmt(outerDiameter)} mm`
     : `Outer diameter = 2 x ring 0 outer radius = ${fmt(outerDiameter)} mm (result of the inside-out chain)`;
@@ -1343,6 +1079,7 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
     outerDiameter,
     centerHeight,
     anchorFrame: A0,
+    moon: moonOut?.moon ?? null,
     restPose,
     bodyMass,
     bom,
@@ -1391,6 +1128,7 @@ function buildBom(
   stand: { kind: string; base: { radius: number } | null },
   platformJoint: boolean,
   N: number,
+  moon: ResolvedMoon | null,
 ): BomLine[] {
   const hw = design.hardware;
   const lines: BomLine[] = [];
@@ -1402,6 +1140,15 @@ function buildBom(
       stock: `Ø${fmt(2 * r.Ro, 1)} x ${fmt(r.w, 1)} mm${r.arc.full ? "" : `, ${fmt(r.arc.coverage, 0)}° arc`}${N - 1 === r.index && !platformJoint ? " (with platform)" : ""}`,
       purchased: false,
     });
+  if (moon)
+    for (const c of moon.crescents)
+      lines.push({
+        item: c.name,
+        qty: 1,
+        material: MATERIALS[c.ring.material as keyof typeof MATERIALS]?.label ?? c.ring.material,
+        stock: `crescent, back R${fmt(c.ring.Ro, 1)} x ${fmt(c.ring.w, 1)} mm`,
+        purchased: false,
+      });
   if (platformJoint) lines.push({ item: "Platform", qty: 1, material: MATERIALS[design.platform.material].label, stock: "with pivot arms", purchased: false });
   lines.push({ item: `Stand (${stand.kind})`, qty: 1, material: MATERIALS[design.stand.material].label, stock: stand.base ? `base Ø${fmt(2 * stand.base.radius, 0)} mm` : "", purchased: false });
   let bushings = 0;
@@ -1409,8 +1156,9 @@ function buildBom(
   let caps = 0;
   let collars = 0;
   const pins = new Map<number, number>();
-  for (const j of joints) {
-    for (const pv of j.pivots) {
+  const allPivots = [...joints.flatMap((j) => j.pivots), ...(moon ? moon.crescents.map((c) => ({ ...c.pivot, pin: { ...c.pivot.pin, length: 0 } })) : [])];
+  for (const pvs of [allPivots]) {
+    for (const pv of pvs) {
       bushings += pv.bushings.length;
       if (pv.washer) washers += 1;
       if (pv.cap) caps += 1;

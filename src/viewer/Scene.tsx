@@ -8,7 +8,7 @@ import { bodyTransforms } from "../engine/kinematics";
 import { buildCollisionBodies, collisionsAtPose } from "../engine/sweep";
 import type { ResolvedModel } from "../engine/types";
 import type { Vec3 } from "../engine/vec";
-import { DEG, mulMV, scale } from "../engine/vec";
+import { DEG, mulMM, mulMV, rotX, scale } from "../engine/vec";
 import { useStore, type ViewState } from "../store/designStore";
 import { axialCylinder, cupGeometry, cylinderBetween, mat3ToQuat, ringGeometry, standPrimitiveGeometry } from "./geometry";
 import { useViewerCmd } from "./viewerCmd";
@@ -31,6 +31,15 @@ const BRONZE = "#b98a4b";
 const STEEL = "#c9ced6";
 const BRASS = "#d4b052";
 
+/** Moon crescent angles (degrees) for the displayed pose. */
+export function satPoseAngles(m: ResolvedModel, view: ViewState): number[] {
+  const cs = m.moon?.crescents ?? [];
+  if (view.poseMode === "rest") return cs.map((c) => c.restAngle);
+  if (view.poseMode === "zero") return cs.map(() => 0);
+  if (view.poseMode === "custom") return cs.map((c, i) => view.satAngles[i] ?? c.initialAngle);
+  return cs.map((c) => c.initialAngle);
+}
+
 export function poseAngles(m: ResolvedModel, view: ViewState): number[] {
   const J = m.joints.length;
   if (view.poseMode === "rest") return m.restPose.angles.slice(0, J);
@@ -45,18 +54,25 @@ function buildParts(m: ResolvedModel) {
   const N = m.rings.length;
   const bodies: PartMesh[][] = Array.from({ length: J }, () => []);
   const stand: PartMesh[] = [];
+  const crescents = m.moon?.crescents ?? [];
+  const sats: PartMesh[][] = crescents.map(() => []);
+  const satIdx = (id: string) => crescents.findIndex((c) => c.id === id);
   const design = m.design;
   m.rings.forEach((r, i) => {
     bodies[i].push({ key: `ring-${i}`, geometry: ringGeometry(r), kind: "printed", color: r.color, partId: `ring:${r.id}` });
   });
   for (const jt of m.joints) {
-    const parentList = jt.parent >= 0 ? bodies[jt.parent] : stand;
-    const parentColor = jt.parent >= 0 ? m.rings[jt.parent].color : design.appearance.partColors.stand ?? "#5b5f66";
-    const parentId = jt.parent >= 0 ? `ring:${m.rings[jt.parent].id}` : "stand";
+    const standColor = design.appearance.partColors.stand ?? "#5b5f66";
     const childColor = jt.child < N ? m.rings[jt.child].color : design.appearance.partColors.platform ?? "#d9d4c7";
     const childId = jt.child < N ? `ring:${m.rings[jt.child].id}` : "platform";
     jt.pivots.forEach((pv, q) => {
-      const P = (s: number) => scale(pv.dirParent, s);
+      // parent-side features live on a moon crescent when it physically holds them
+      const si = pv.parentBody ? satIdx(pv.parentBody) : -1;
+      const parentList = si >= 0 ? sats[si] : jt.parent >= 0 ? bodies[jt.parent] : stand;
+      const parentColor = si >= 0 ? crescents[si].ring.color : jt.parent >= 0 ? m.rings[jt.parent].color : standColor;
+      const parentId = si >= 0 ? crescents[si].id : jt.parent >= 0 ? `ring:${m.rings[jt.parent].id}` : "stand";
+      const dirP: Vec3 = si >= 0 ? [pv.sign, 0, 0] : pv.dirParent;
+      const P = (s: number) => scale(dirP, s);
       const C = (s: number) => scale(pv.dirChild, s);
       const k = `j${jt.index}-${q}`;
       if (pv.parentPadH > 0)
@@ -74,7 +90,7 @@ function buildParts(m: ResolvedModel) {
           kind: "bronze",
           color: BRONZE,
           partId: "hardware",
-          explodeDir: b.owner === "child" ? pv.dirChild : pv.dirParent,
+          explodeDir: b.owner === "child" ? pv.dirChild : dirP,
         });
       });
       if (pv.pin.length > 0) {
@@ -86,17 +102,38 @@ function buildParts(m: ResolvedModel) {
           kind: "steel",
           color: STEEL,
           partId: "hardware",
-          explodeDir: inChild ? pv.dirChild : pv.dirParent,
+          explodeDir: inChild ? pv.dirChild : dirP,
         });
       }
       if (pv.cap)
-        parentList.push({ key: `${k}-cap`, geometry: cylinderBetween(P(pv.cap.from), P(pv.cap.to), pv.cap.diameter / 2 + 0.02), kind: "cap", color: parentColor, partId: parentId, explodeDir: pv.dirParent });
+        parentList.push({ key: `${k}-cap`, geometry: cylinderBetween(P(pv.cap.from), P(pv.cap.to), pv.cap.diameter / 2 + 0.02), kind: "cap", color: parentColor, partId: parentId, explodeDir: dirP });
       if (pv.collar)
         bodies[jt.child].push({ key: `${k}-collar`, geometry: cylinderBetween(C(pv.collar.from), C(pv.collar.to), pv.collar.od / 2, m.hw.d / 2), kind: "brass", color: BRASS, partId: "hardware", explodeDir: pv.dirChild });
       if (pv.washer)
-        parentList.push({ key: `${k}-washer`, geometry: cylinderBetween(P(pv.washer.from), P(pv.washer.to), m.hw.washerOD / 2, m.design.hardware.washer.id_ / 2), kind: "steel", color: STEEL, partId: "hardware", explodeDir: pv.dirParent });
+        parentList.push({ key: `${k}-washer`, geometry: cylinderBetween(P(pv.washer.from), P(pv.washer.to), m.hw.washerOD / 2, m.design.hardware.washer.id_ / 2), kind: "steel", color: STEEL, partId: "hardware", explodeDir: dirP });
     });
   }
+  // moon crescents (own frame: local X = anchor axis) and their stand-arm hardware
+  crescents.forEach((c, ci) => {
+    const list = sats[ci];
+    const pv = c.pivot;
+    const L = (x: number): Vec3 => [c.side * x, 0, 0];
+    const W = (x: number) => scale(pv.dirParent, x);
+    list.push({ key: `${c.id}-body`, geometry: ringGeometry(c.ring), kind: "printed", color: c.ring.color, partId: c.id });
+    if (pv.childPadH > 0)
+      list.push({ key: `${c.id}-opad`, geometry: cylinderBetween(L(pv.childOuter - 0.6), L(pv.childPadFace), pv.childPadR), kind: "printed", color: c.ring.color, partId: c.id });
+    list.push({ key: `${c.id}-pin`, geometry: cylinderBetween(L(pv.pin.from), L(pv.pin.to), m.hw.d / 2 - 0.01), kind: "steel", color: STEEL, partId: "hardware", explodeDir: L(1) });
+    if (pv.collar)
+      list.push({ key: `${c.id}-collar`, geometry: cylinderBetween(L(pv.collar.from), L(pv.collar.to), pv.collar.od / 2, m.hw.d / 2), kind: "brass", color: BRASS, partId: "hardware", explodeDir: L(1) });
+    if (pv.parentPadH > 0)
+      stand.push({ key: `${c.id}-apad`, geometry: cylinderBetween(W(pv.parentPadFace), W(pv.parentInner + 0.6), pv.parentPadR), kind: "printed", color: design.appearance.partColors.stand ?? "#5b5f66", partId: "stand" });
+    if (pv.hub)
+      stand.push({ key: `${c.id}-hub`, geometry: cylinderBetween(W(pv.hub.from - 0.5), W(pv.hub.to), pv.hub.radius), kind: "printed", color: design.appearance.partColors.stand ?? "#5b5f66", partId: "stand" });
+    pv.bushings.forEach((b, bi) =>
+      stand.push({ key: `${c.id}-bush${bi}`, geometry: cylinderBetween(W(b.from), W(b.to), m.hw.ODb / 2 + 0.01, m.hw.boreB / 2), kind: "bronze", color: BRONZE, partId: "hardware", explodeDir: pv.dirParent }),
+    );
+  });
+
   // platform
   const pl = m.platform;
   const pb = bodies[pl.body];
@@ -125,7 +162,7 @@ function buildParts(m: ResolvedModel) {
   m.stand.primitives.forEach((p, i) =>
     stand.push({ key: `stand${i}`, geometry: standPrimitiveGeometry(p, m.stand.armWidth), kind: "printed", color: sc, partId: "stand" }),
   );
-  return { bodies, stand, ballPart, ballBody: pl.body };
+  return { bodies, stand, sats, ballPart, ballBody: pl.body };
 }
 
 function materialProps(kind: Kind, color: string, xray: boolean, clip: THREE.Plane[], dim: boolean) {
@@ -170,6 +207,7 @@ export function Scene() {
   useEffect(
     () => () => {
       parts.bodies.flat().forEach((p) => p.geometry.dispose());
+      parts.sats.flat().forEach((p) => p.geometry.dispose());
       parts.stand.forEach((p) => p.geometry.dispose());
       parts.ballPart.geometry.dispose();
     },
@@ -179,6 +217,7 @@ export function Scene() {
   const H = model.centerHeight;
   const J = model.joints.length;
   const angles = useMemo(() => poseAngles(model, view), [model, view]);
+  const satAngles = useMemo(() => satPoseAngles(model, view), [model, view]);
   const chain = useMemo(() => model.joints.map((j) => ({ frameInParent: j.frameInParent, fixed: j.type === "fixed" })), [model]);
 
   // clipping plane for the section view
@@ -193,6 +232,7 @@ export function Scene() {
 
   // body groups updated imperatively (animation, explode, sweep)
   const groupRefs = useRef<(THREE.Group | null)[]>([]);
+  const satRefs = useRef<(THREE.Group | null)[]>([]);
   const standRef = useRef<THREE.Group | null>(null);
   const hwRefs = useRef<Map<string, { mesh: THREE.Mesh; dir: Vec3; base: THREE.Vector3 }>>(new Map());
   const matRefs = useRef<Map<string, THREE.MeshStandardMaterial[]>>(new Map());
@@ -235,13 +275,22 @@ export function Scene() {
       g.position.set(0, 0, z);
     }
     if (standRef.current) standRef.current.position.set(0, 0, H - a.explode * 30);
+    // moon crescents turn about the anchor axis on their own
+    (model.moon?.crescents ?? []).forEach((c, ci) => {
+      const g = satRefs.current[ci];
+      if (!g) return;
+      g.quaternion.copy(mat3ToQuat(mulMM(model.anchorFrame, rotX((satAngles[ci] ?? 0) * DEG))));
+      const A = model.anchorFrame;
+      const d = a.explode * c.side * 25; // exploded: slide out along the axis
+      g.position.set(A[0] * d, A[3] * d, H + A[6] * d);
+    });
     for (const { mesh, dir, base } of hwRefs.current.values()) {
       const d = a.explode * 14;
       mesh.position.set(base.x + dir[0] * d, base.y + dir[1] * d, base.z + dir[2] * d);
     }
     // live collision monitor while sweeping
     if (view.animateSweep && collisionBodies) {
-      const hits = collisionsAtPose(collisionBodies, model, ang.map((x) => x * DEG), 5);
+      const hits = collisionsAtPose(collisionBodies, model, ang.map((x) => x * DEG), 5, satAngles.map((x) => x * DEG));
       const key = [...hits].sort().join("|");
       if (key !== a.lastHits) {
         a.lastHits = key;
@@ -356,6 +405,12 @@ export function Scene() {
           {parts.stand.map((p) => renderPart(p, -1))}
         </group>
       )}
+      {showStand &&
+        parts.sats.map((list, ci) => (
+          <group key={`sat${ci}`} ref={(g) => (satRefs.current[ci] = g)} position={[0, 0, H]}>
+            {list.map((p) => renderPart(p, -2))}
+          </group>
+        ))}
       {parts.bodies.map((list, b) =>
         visibleBodies && !visibleBodies.has(b) ? null : (
           <group key={b} ref={(g) => (groupRefs.current[b] = g)} position={[0, 0, H]}>

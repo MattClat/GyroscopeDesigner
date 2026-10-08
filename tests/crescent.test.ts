@@ -112,3 +112,44 @@ describe("moon presets", () => {
     expect(v / exact).toBeCloseTo(1, 3);
   });
 });
+
+describe("moon crescents on the anchor axis", () => {
+  it("preset: crescents pinned at their backs, inner gimbal levels the ball, DRC and sweep clean", () => {
+    const m = resolve(presetById("moon-axis")!.make());
+    const drc = runDrc(m, runSweep(m));
+    expect(drc.findings.filter((f) => f.severity === "error").map((f) => f.message)).toEqual([]);
+    expect(m.moon!.crescents.length).toBe(2);
+    // backs on opposite sides of the axis, each pinned once, ring A carried by both crescents
+    expect(m.moon!.crescents.map((c) => c.side).sort()).toEqual([-1, 1]);
+    for (const c of m.moon!.crescents) {
+      expect(c.pin.ok).toBe(true);
+      expect(c.ring.innerClearance).toBeGreaterThanOrEqual(m.rings[0].envelope + m.design.layout.defaultRadialGap - 1e-6);
+    }
+    expect(m.joints[0].pivots.map((p) => p.parentBody).sort()).toEqual(["moon-big", "moon-small"]);
+    expect(m.restPose.platformTilt).toBeLessThan(1);
+  });
+
+  it("1 to 3 inner rings all resolve cleanly; a 4th is refused", () => {
+    for (const n of [1, 2, 3]) {
+      const d = presetById("moon-axis")!.make();
+      d.rings = d.rings.slice(0, 1);
+      while (d.rings.length < n) d.rings.push({ ...structuredClone(d.rings[0]), id: `r${d.rings.length}` });
+      const drc = runDrc(resolve(d));
+      expect(drc.findings.filter((f) => f.severity === "error").map((f) => f.rule)).toEqual([]);
+    }
+    const d = presetById("moon-axis")!.make();
+    while (d.rings.length < 4) d.rings.push({ ...structuredClone(d.rings[0]), id: `x${d.rings.length}` });
+    expect(runDrc(resolve(d)).findings.some((f) => f.rule === "LIM-01")).toBe(true);
+  });
+
+  it("crescents whose tips overlap at similar radii are caught", () => {
+    const d = presetById("moon-axis")!.make();
+    d.moon!.big.radius = 58;
+    d.moon!.small.radius = 57;
+    d.moon!.big.coverage = 260;
+    d.moon!.small.coverage = 260;
+    const m = resolve(d);
+    expect(m.moon!.clearance.min).toBeLessThan(1);
+    expect(runDrc(m).findings.some((f) => f.rule === "ENV-04")).toBe(true);
+  });
+});

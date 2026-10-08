@@ -43,6 +43,8 @@ export interface StackResult {
 
 export interface PivotHardware {
   sign: 1 | -1;
+  /** the body physically holding the parent-side features when it isn't the kinematic parent (moon crescents) */
+  parentBody?: string;
   /** Unit direction of this pivot from the center, in the parent body's frame. */
   dirParent: Vec3;
   /** Same direction in the child body's frame (always +/-X). */
@@ -273,6 +275,38 @@ export interface FitSummary {
   capBore: number;
 }
 
+export interface ResolvedMoonCrescent {
+  key: "big" | "small";
+  /** part id, also the appearance color key */
+  id: string;
+  name: string;
+  /** side of the anchor axis its back sits on */
+  side: 1 | -1;
+  /** geometry and mass in the crescent's own frame (local X = anchor axis, Z = its normal at zero angle) */
+  ring: ResolvedRing;
+  autoRadius: number;
+  /** the crescent's pivot in the stand arm (parent = stand, child = crescent) */
+  pivot: PivotHardware;
+  pin: PinChoice;
+  armThickness: number;
+  type: "revolute" | "limited" | "fixed";
+  limits: { min: number; max: number } | null;
+  initialAngle: number;
+  restAngle: number;
+  /** crescent + its pin, collar and pads, in its own frame */
+  mass: MassProps;
+  axialFloat: StackResult;
+  notes: string[];
+}
+
+export interface ResolvedMoon {
+  crescents: ResolvedMoonCrescent[];
+  /** smallest gap between the two crescents' swept volumes about the axis (they turn independently) */
+  clearance: { min: number; x: number };
+  /** what the stand must clear below/around the axis */
+  sweepRadius: number;
+}
+
 export interface ResolvedModel {
   design: GyroDesign;
   ringCount: number;
@@ -288,6 +322,8 @@ export interface ResolvedModel {
   outerDiameter: number;
   centerHeight: number;
   anchorFrame: Mat3;
+  /** two crescents on the anchor axis with the gimbal rings inside, when enabled */
+  moon: ResolvedMoon | null;
   /** Gravity rest pose (joint angles in degrees) and the platform tilt there */
   restPose: { angles: number[]; platformTilt: number };
   /** Mass properties of each moving body in its own frame (ring k, platform when jointed) */

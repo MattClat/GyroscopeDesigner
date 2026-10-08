@@ -26,6 +26,7 @@ interface HistoryEntry {
 export interface ViewState {
   poseMode: PoseMode;
   angles: number[]; // degrees, custom pose
+  satAngles: number[]; // degrees, moon crescents in the custom pose
   exploded: number; // 0..1
   section: { enabled: boolean; axis: "x" | "y" | "z"; offset: number; flip: boolean };
   showEnvelopes: boolean;
@@ -96,6 +97,7 @@ export const useStore = create<Store>((set, get) => ({
   view: {
     poseMode: "rest",
     angles: [],
+    satAngles: [],
     exploded: 0,
     section: { enabled: false, axis: "y", offset: 0, flip: false },
     showEnvelopes: false,
@@ -150,7 +152,7 @@ export const useStore = create<Store>((set, get) => ({
       ...(keepHistory ? {} : { past: [], future: [] }),
       selected: null,
       assembleStep: 0,
-      view: { ...get().view, angles: [], poseMode: "rest" },
+      view: { ...get().view, angles: [], satAngles: [], poseMode: "rest" },
       ...derive(d, sweep),
     });
   },

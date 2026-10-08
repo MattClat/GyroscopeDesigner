@@ -20,7 +20,7 @@ export const DEFAULT_STAND_FOR: Record<AnchorStyle, StandKind> = {
 
 /** Stand kinds that make sense for each anchor style (first = default). */
 export const STAND_OPTIONS: Record<AnchorStyle, StandKind[]> = {
-  "side-trunnion": ["u-yoke", "fork-pedestal"],
+  "side-trunnion": ["u-yoke", "fork-pedestal", "twin-l-arms"],
   "center-vertical": ["c-meridian", "full-meridian"],
   "bottom-spindle": ["pedestal-post"],
   "tilted-axis": ["c-meridian", "full-meridian"],
@@ -46,6 +46,9 @@ export interface StandInput {
   anchorFrame: Mat3;
   /** stand inner face distance along the anchor axis */
   innerAlongAxis: number;
+  /** per-side overrides (asymmetric arms, e.g. two different crescents): [-X side, +X side] */
+  innerBySide?: [number, number];
+  armThicknessBySide?: [number, number];
   armThickness: number;
   armWidth: number;
   gap: number;
@@ -79,6 +82,8 @@ export function resolveStand(inp: StandInput): StandResolved {
     prims.push({ kind: "cylinder", name, center: c, size: [r, h, 0], R });
 
   const baseH = spec.base.height;
+  const inSide = (s: number) => (inp.innerBySide ? inp.innerBySide[s < 0 ? 0 : 1] : Rsi);
+  const taSide = (s: number) => (inp.armThicknessBySide ? inp.armThicknessBySide[s < 0 ? 0 : 1] : ta);
   let centerHeight = 0;
   let span = 20;
   let hasBase = true;
@@ -91,8 +96,10 @@ export function resolveStand(inp: StandInput): StandResolved {
       const zBar = -(inp.E0 + g);
       const armTop = wa / 2;
       const armH = armTop - zBar;
-      for (const s of [1, -1]) box(`Yoke arm ${s > 0 ? "+" : "-"}`, P(s * (Rsi + ta / 2), 0, (armTop + zBar) / 2), [ta, wa, armH]);
-      box("Yoke bridge", P(0, 0, zBar - barT / 2), [2 * (Rsi + ta), wa, barT]);
+      for (const s of [1, -1]) box(`Yoke arm ${s > 0 ? "+" : "-"}`, P(s * (inSide(s) + taSide(s) / 2), 0, (armTop + zBar) / 2), [taSide(s), wa, armH]);
+      const xl = -(inSide(-1) + taSide(-1));
+      const xr = inSide(1) + taSide(1);
+      box("Yoke bridge", P((xl + xr) / 2, 0, zBar - barT / 2), [xr - xl, wa, barT]);
       const neck =
         spec.pedestalHeight !== "auto"
           ? (spec.pedestalHeight as number)
@@ -103,7 +110,17 @@ export function resolveStand(inp: StandInput): StandResolved {
       cyl("Neck", [0, 0, neckTop - neck / 2], kind === "fork-pedestal" ? 7 : 9, neck);
       pedestal = neck;
       centerHeight = baseH + neck + barT + inp.E0 + g;
-      span = Rsi + ta;
+      span = Math.max(inSide(-1) + taSide(-1), inSide(1) + taSide(1));
+      break;
+    }
+    case "twin-l-arms": {
+      // two separate posts from a shared base, one at each end of the axis: open below the sculpture
+      const zBottom = -(inp.E0 + g + 4);
+      const top = wa / 2;
+      for (const s of [1, -1])
+        box(`Post ${s > 0 ? "+" : "-"}`, P(s * (inSide(s) + taSide(s) / 2), 0, (top + zBottom) / 2), [taSide(s), wa, top - zBottom]);
+      centerHeight = baseH + inp.E0 + g + 4;
+      span = Math.max(inSide(-1) + taSide(-1), inSide(1) + taSide(1));
       break;
     }
     case "c-meridian":

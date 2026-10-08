@@ -4,9 +4,9 @@
 import { bodyTransforms } from "./kinematics";
 import { planSdf } from "./crescent";
 import { polygonSdf } from "./profiles";
-import type { ResolvedModel, StandPrimitive } from "./types";
+import type { ResolvedModel, ResolvedRing, StandPrimitive } from "./types";
 import type { Mat3, Vec3, Xform } from "./vec";
-import { add, applyX, composeX, DEG, dot, invertX, len, mulMV, norm, scale, sub, transpose, wrapPi } from "./vec";
+import { add, applyX, composeX, DEG, dot, invertX, len, mulMM, mulMV, norm, rotX, scale, sub, transpose, wrapPi } from "./vec";
 
 type Sdf = (p: Vec3) => number;
 
@@ -21,6 +21,8 @@ export interface CollisionBody {
   name: string;
   /** index in the joint chain (-1 = stand) */
   body: number;
+  /** moon crescent index: turns about the anchor axis on its own (body is then -2) */
+  sat?: number;
   points: Vec3[];
   sdf: Sdf;
   rMin: number;
@@ -97,13 +99,19 @@ export function buildCollisionBodies(m: ResolvedModel, step = 1.2): CollisionBod
   // features owned by each body (pads, hubs, caps, collars, pin ends sticking out), in body frames
   const feats: CylFeature[][] = Array.from({ length: J }, () => []);
   const standFeats: CylFeature[] = [];
+  const satFeats = new Map<string, CylFeature[]>();
+  const satList = (id: string) => {
+    const l = satFeats.get(id) ?? [];
+    satFeats.set(id, l);
+    return l;
+  };
   for (const jt of m.joints) {
     for (const pv of jt.pivots) {
-      const dp = pv.dirParent;
+      const dp: Vec3 = pv.parentBody ? [pv.sign, 0, 0] : pv.dirParent;
       const dc = pv.dirChild;
       const P = (s: number) => scale(dp, s);
       const C = (s: number) => scale(dc, s);
-      const parentList = jt.parent >= 0 ? feats[jt.parent] : standFeats;
+      const parentList = pv.parentBody ? satList(pv.parentBody) : jt.parent >= 0 ? feats[jt.parent] : standFeats;
       if (pv.parentPadH > 0) parentList.push({ a: P(pv.parentPadFace), b: P(pv.parentInner + 0.3), r: pv.parentPadR });
       if (pv.childPadH > 0) feats[jt.child].push({ a: C(pv.childOuter - 0.3), b: C(pv.childPadFace), r: pv.childPadR });
       if (pv.hub) parentList.push({ a: P(pv.hub.from - 0.2), b: P(pv.hub.to), r: pv.hub.radius });
@@ -115,11 +123,9 @@ export function buildCollisionBodies(m: ResolvedModel, step = 1.2): CollisionBod
         feats[jt.child].push({ a: C(pv.childInner), b: C(pv.childOuter), r: m.hw.bossR });
     }
   }
-  // rings
-  for (let i = 0; i < N; i++) {
-    const r = m.rings[i];
+  // rings (and moon crescents, which use the same plan-prism path)
+  const ringBody = (r: ResolvedRing, f: CylFeature[], id: string, body: number, sat?: number): CollisionBody => {
     const arc = r.arc;
-    const f = feats[i];
     const inArc = (th: number) => {
       if (arc.full) return true;
       const gapHalf = ((360 - arc.coverage) / 2) * DEG;
@@ -162,8 +168,8 @@ export function buildCollisionBodies(m: ResolvedModel, step = 1.2): CollisionBod
           for (let iz = 0; iz <= nz; iz++) pts.push([x, y, r.zMin + ((r.zMax - r.zMin) * iz) / nz]);
         }
       }
-      for (let x = -r.Ro; x <= r.Ro; x += step)
-        for (let y = -r.Ro; y <= r.Ro; y += step)
+      for (let x = -r.Ro; x <= r.Ro; x += step * 1.6)
+        for (let y = -r.Ro; y <= r.Ro; y += step * 1.6)
           if (planSdf(plan, x, y) < 0) pts.push([x, y, r.zMin], [x, y, r.zMax]);
     }
     // profile edge samples x angle samples
@@ -188,8 +194,9 @@ export function buildCollisionBodies(m: ResolvedModel, step = 1.2): CollisionBod
       rMin = Math.min(rMin, len(c.a) - c.r, len(c.b) - c.r);
       rMax = Math.max(rMax, len(c.a) + c.r, len(c.b) + c.r);
     }
-    bodies.push({ id: `ring:${m.design.rings[i].id}`, name: r.name, body: i, points: pts, sdf, rMin: Math.max(0, rMin), rMax });
-  }
+    return { id, name: r.name, body, sat, points: pts, sdf, rMin: Math.max(0, rMin), rMax };
+  };
+  for (let i = 0; i < N; i++) bodies.push(ringBody(m.rings[i], feats[i], `ring:${m.design.rings[i].id}`, i));
   // platform
   const pl = m.platform;
   const u = pl.up;
@@ -240,6 +247,22 @@ export function buildCollisionBodies(m: ResolvedModel, step = 1.2): CollisionBod
     inner.points = inner.points.concat(platPts);
     inner.rMin = 0;
   }
+  // moon crescents: own frame (local X = anchor axis); arm pads and hubs belong to the stand
+  const moonBodies: CollisionBody[] = [];
+  (m.moon?.crescents ?? []).forEach((c, idx) => {
+    const pv = c.pivot;
+    const f = satList(c.id);
+    const L = (x: number): Vec3 => [c.side * x, 0, 0];
+    const W = (x: number) => scale(pv.dirParent, x);
+    if (pv.childPadH > 0) f.push({ a: L(pv.childOuter - 0.3), b: L(pv.childPadFace), r: pv.childPadR });
+    if (pv.collar) f.push({ a: L(pv.collar.from), b: L(pv.collar.to), r: pv.collar.od / 2 });
+    const pinOut = Math.max(pv.parentOuter, pv.hub?.to ?? 0) + 0.05;
+    if (pv.pin.to > pinOut) f.push({ a: L(pinOut), b: L(pv.pin.to), r: m.hw.d / 2 });
+    if (pv.parentPadH > 0) standFeats.push({ a: W(pv.parentPadFace), b: W(pv.parentInner + 0.3), r: pv.parentPadR });
+    if (pv.hub) standFeats.push({ a: W(pv.hub.from - 0.2), b: W(pv.hub.to), r: pv.hub.radius });
+    moonBodies.push(ringBody(c.ring, f, c.id, -2, idx));
+  });
+  bodies.push(...moonBodies);
   // stand (fixed, world frame relative to gyro center)
   const prims = m.stand.primitives;
   const standBounded = standFeats.map((c) => ({ c, mid: scale(add(c.a, c.b), 0.5), R: len(sub(c.b, c.a)) / 2 + c.r + 0.5 }));
@@ -300,24 +323,52 @@ function halton(i: number, base: number) {
 }
 const PRIMES = [2, 3, 5, 7, 11, 13, 17];
 
+/** A pose: chain joint angles and moon crescent angles (radians). */
+export interface Pose {
+  chain: number[];
+  sat: number[];
+}
+
+/** World transform of a collision body at a pose. */
+export function bodyXform(m: ResolvedModel, b: CollisionBody, pose: Pose, chainX?: Xform[]): Xform {
+  if (b.sat !== undefined) return { R: mulMM(m.anchorFrame, rotX(pose.sat[b.sat] ?? 0)), t: [0, 0, 0] };
+  if (b.body < 0) return { R: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0] };
+  const X = chainX ?? bodyTransforms(m.joints.map((j) => ({ frameInParent: j.frameInParent, fixed: j.type === "fixed" })), pose.chain);
+  return X[b.body];
+}
+
+export function restPoseRad(m: ResolvedModel): Pose {
+  return {
+    chain: m.restPose.angles.map((a) => a * DEG),
+    sat: (m.moon?.crescents ?? []).map((c) => c.restAngle * DEG),
+  };
+}
+
 export function runSweep(m: ResolvedModel, opts: { step?: number; combined?: number } = {}): SweepResult {
   const t0 = Date.now();
   const bodies = buildCollisionBodies(m, opts.step ?? 1.2);
-  const J = m.joints.length;
   const chain = m.joints.map((j) => ({ frameInParent: j.frameInParent, fixed: j.type === "fixed" }));
-  const range = (j: number): [number, number] => {
-    const jt = m.joints[j];
+  // degrees of freedom: chain joints 0..J-1, then crescents J..
+  const J = m.joints.length;
+  const range = (dof: number): [number, number] => {
+    if (dof >= J) {
+      const c = m.moon!.crescents[dof - J];
+      if (c.type === "fixed") return [0, 0];
+      if (c.limits) return [c.limits.min * DEG, c.limits.max * DEG];
+      return [-Math.PI, Math.PI];
+    }
+    const jt = m.joints[dof];
     if (jt.type === "fixed" || jt.config === "frame") return [0, 0];
     if (jt.limits) return [jt.limits.min * DEG, jt.limits.max * DEG];
     return [-Math.PI, Math.PI];
   };
-  const base = m.restPose.angles.map((a) => a * DEG);
+  const base = restPoseRad(m);
   const collisions: Collision[] = [];
   let poses = 0;
   let checks = 0;
-  const byIndex = new Map<number, CollisionBody>();
-  for (const b of bodies) byIndex.set(b.body, b);
-  const ids = [-1, ...Array.from({ length: J }, (_, i) => i)].filter((i) => byIndex.has(i));
+  /** the DOFs that move body b relative to the world */
+  const dofsOf = (b: CollisionBody): number[] =>
+    b.sat !== undefined ? [J + b.sat] : b.body < 0 ? [] : Array.from({ length: b.body + 1 }, (_, i) => i);
 
   // Every body transform is a rotation about the gyro center, so |p| is pose-invariant:
   // radius-cull each body's samples once per pair instead of once per pose.
@@ -344,46 +395,58 @@ export function runSweep(m: ResolvedModel, opts: { step?: number; combined?: num
     return !!wp;
   };
 
-  for (let ia = 0; ia < ids.length; ia++)
-    for (let ib = ia + 1; ib < ids.length; ib++) {
-      const lo = ids[ia]; // outer (or stand = -1)
-      const hi = ids[ib];
-      const A = byIndex.get(hi)!; // inner body samples
-      const B = byIndex.get(lo)!;
-      // joints that change the relative pose: lo+1 .. hi
-      const js: number[] = [];
-      for (let j = lo + 1; j <= hi; j++) if (range(j)[1] > range(j)[0]) js.push(j);
-      const poseList: number[][] = [];
-      if (js.length === 0) poseList.push([...base]);
-      else if (js.length === 1) {
-        const [r0, r1] = range(js[0]);
-        for (let s = 0; s <= 72; s++) {
-          const a = [...base];
-          a[js[0]] = r0 + ((r1 - r0) * s) / 72;
-          poseList.push(a);
-        }
+  for (let ia = 0; ia < bodies.length; ia++)
+    for (let ib = ia + 1; ib < bodies.length; ib++) {
+      const A = bodies[ia];
+      const B = bodies[ib];
+      // never compare a body with itself; chain neighbours only move by the joints between them
+      let dofs: number[];
+      const isStand = (b: CollisionBody) => b.sat === undefined && b.body < 0;
+      if (A.sat === undefined && B.sat === undefined && A.body >= 0 && B.body >= 0) {
+        const lo = Math.min(A.body, B.body);
+        const hi = Math.max(A.body, B.body);
+        dofs = Array.from({ length: hi - lo }, (_, i) => lo + 1 + i);
+      } else if (isStand(A) || isStand(B)) dofs = [...new Set([...dofsOf(A), ...dofsOf(B)])];
+      else {
+        // crescents and ring 0 all turn about the anchor axis: only their difference matters,
+        // so vary one crescent and the chain joints inside ring 0
+        const sat = A.sat !== undefined ? A : B;
+        const other = sat === A ? B : A;
+        dofs = [J + sat.sat!, ...(other.sat === undefined ? Array.from({ length: other.body }, (_, i) => i + 1) : [])];
+      }
+      dofs = dofs.filter((d) => range(d)[1] > range(d)[0]);
+      const poseList: Pose[] = [];
+      const mk = (vals: Map<number, number>): Pose => ({
+        chain: base.chain.map((a, i) => vals.get(i) ?? a),
+        sat: base.sat.map((a, i) => vals.get(J + i) ?? a),
+      });
+      if (dofs.length === 0) poseList.push(base);
+      else if (dofs.length === 1) {
+        const [r0, r1] = range(dofs[0]);
+        for (let s = 0; s <= 72; s++) poseList.push(mk(new Map([[dofs[0], r0 + ((r1 - r0) * s) / 72]])));
       } else {
         const n = opts.combined ?? 240;
         for (let s = 1; s <= n; s++) {
-          const a = [...base];
-          js.forEach((j, q) => {
-            const [r0, r1] = range(j);
-            a[j] = r0 + (r1 - r0) * halton(s, PRIMES[q % PRIMES.length]);
+          const vals = new Map<number, number>();
+          dofs.forEach((d, q) => {
+            const [r0, r1] = range(d);
+            vals.set(d, r0 + (r1 - r0) * halton(s, PRIMES[q % PRIMES.length]));
           });
-          poseList.push(a);
+          poseList.push(mk(vals));
         }
       }
       const ptsA = relevant(A, B);
       const ptsB = relevant(B, A);
       if (ptsA.length === 0 && ptsB.length === 0) continue;
-      for (const ang of poseList) {
+      for (const pose of poseList) {
         poses++;
-        const X = bodyTransforms(chain, ang);
-        const XA = X[hi];
-        const XB: Xform = lo < 0 ? { R: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0] } : X[lo];
+        const X = bodyTransforms(chain, pose.chain);
+        const XA = bodyXform(m, A, pose, X);
+        const XB = bodyXform(m, B, pose, X);
+        const angles = [...pose.chain, ...pose.sat];
         let hit = false;
-        if (ptsA.length) hit = testPair(ptsA, A, XA, B, XB, ang);
-        if (!hit && ptsB.length) hit = testPair(ptsB, B, XB, A, XA, ang);
+        if (ptsA.length) hit = testPair(ptsA, A, XA, B, XB, angles);
+        if (!hit && ptsB.length) hit = testPair(ptsB, B, XB, A, XA, angles);
         if (hit) break; // one pose per pair is enough to report
       }
     }
@@ -398,8 +461,8 @@ export function runSweep(m: ResolvedModel, opts: { step?: number; combined?: num
 export function freeSwingRange(m: ResolvedModel, j: number, stepDeg = 2, marginDeg = 5): { min: number; max: number; full: boolean } | null {
   const bodies = buildCollisionBodies(m, 2);
   const chain = m.joints.map((jt) => ({ frameInParent: jt.frameInParent, fixed: jt.type === "fixed" }));
-  const inner = bodies.filter((b) => b.body >= j);
-  const outer = bodies.filter((b) => b.body < j);
+  const inner = bodies.filter((b) => b.sat === undefined && b.body >= j);
+  const outer = bodies.filter((b) => b.sat !== undefined || b.body < j);
   const pairs: { A: CollisionBody; B: CollisionBody; pts: Vec3[] }[] = [];
   for (const A of inner)
     for (const B of outer) {
@@ -410,12 +473,12 @@ export function freeSwingRange(m: ResolvedModel, j: number, stepDeg = 2, marginD
         });
       pairs.push({ A, B, pts: cull(A, B) }, { A: B, B: A, pts: cull(B, A) });
     }
-  const base = m.restPose.angles.map((a) => a * DEG);
+  const base = restPoseRad(m);
   const hits = (deg: number) => {
-    const ang = [...base];
-    ang[j] = deg * DEG;
-    const X = bodyTransforms(chain, ang);
-    const xf = (b: CollisionBody): Xform => (b.body < 0 ? { R: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0] } : X[b.body]);
+    const pose: Pose = { chain: [...base.chain], sat: base.sat };
+    pose.chain[j] = deg * DEG;
+    const X = bodyTransforms(chain, pose.chain);
+    const xf = (b: CollisionBody): Xform => bodyXform(m, b, pose, X);
     for (const { A, B, pts } of pairs) {
       const T = composeX(invertX(xf(B)), xf(A));
       for (const p of pts) if (B.sdf(applyX(T, p)) < -0.05) return true;
@@ -433,18 +496,19 @@ export function freeSwingRange(m: ResolvedModel, j: number, stepDeg = 2, marginD
 }
 
 /** Quick collision check at a single pose (viewer live monitor). Returns colliding body ids. */
-export function collisionsAtPose(bodies: CollisionBody[], m: ResolvedModel, anglesRad: number[], stride = 4): Set<string> {
+export function collisionsAtPose(bodies: CollisionBody[], m: ResolvedModel, anglesRad: number[], stride = 4, satRad: number[] = []): Set<string> {
   const chain = m.joints.map((j) => ({ frameInParent: j.frameInParent, fixed: j.type === "fixed" }));
   const X = bodyTransforms(chain, anglesRad);
   const hits = new Set<string>();
-  const xf = (b: CollisionBody): Xform => (b.body < 0 ? { R: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0] } : X[b.body]);
+  const pose: Pose = { chain: anglesRad, sat: satRad };
+  const xf = (b: CollisionBody): Xform => bodyXform(m, b, pose, X);
   for (let i = 0; i < bodies.length; i++)
     for (let k = 0; k < bodies.length; k++) {
       if (i === k) continue;
       const A = bodies[i];
       const B = bodies[k];
       if (!A.points.length) continue;
-      if (Math.abs(A.body - B.body) === 0) continue;
+      if (A.body === B.body && A.sat === B.sat) continue;
       const T = composeX(invertX(xf(B)), xf(A));
       for (let p = 0; p < A.points.length; p += stride) {
         const q = applyX(T, A.points[p]);

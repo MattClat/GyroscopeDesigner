@@ -5,6 +5,8 @@ import type {
   BushingSpec,
   CrossSection,
   GyroDesign,
+  MoonCrescentSpec,
+  MoonSpec,
   HardwareSet,
   JointSpec,
   MaterialId,
@@ -237,7 +239,8 @@ export const DEFAULT_PIN: PinSpec = {
   id: "pin-304-3-h6",
   label: "304 stainless dowel 3 mm (h6)",
   diameter: { nominal: 3.0, plus: 0, minus: 0.006 },
-  availableLengths: [4, 5, 6, 8, 10, 12, 14, 16, 18, 20, 25, 30],
+  // common 3 mm dowel stock (longer sizes carry the moon crescents' axle pins)
+  availableLengths: [4, 5, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 25, 26, 28, 30, 32, 35, 36, 40],
   endChamfer: 0.3,
   material: "304-ss",
   unitCost: 0.12,
@@ -386,6 +389,29 @@ export function defaultStand(): StandSpec {
     },
     rotatingBase: false,
     material: "PETG",
+  };
+}
+
+export function defaultMoon(): MoonSpec {
+  const c = (name: string, thicknessRatio: number, coverage: number, offset: number): MoonCrescentSpec => ({
+    name,
+    radius: "auto",
+    thicknessRatio,
+    coverage,
+    offset,
+    tipWidth: 2,
+    type: "revolute",
+    initialAngle: 0,
+    axialFloat: 0.3,
+    material: "PETG",
+  });
+  return {
+    enabled: false,
+    big: c("Big crescent", 0.28, 200, 0),
+    small: c("Small crescent", 0.28, 160, 0),
+    bigSide: "-X",
+    // each crescent hangs off a single pin in its arm: two stacked bushings take the moment
+    standBushings: 2,
   };
 }
 
