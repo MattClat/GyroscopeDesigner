@@ -1,7 +1,7 @@
 // ENV-02 sampled sweep: every joint stepped through its range (5° steps for single joints, quasi-random
 // combined poses for multi-joint relative motion), surface samples of one body tested against the
 // signed distance field of another. Radius culling keeps it fast enough to run in a worker on demand.
-import { bodyTransforms } from "./kinematics";
+import { bodyTransforms, chainOf } from "./kinematics";
 import { planSdf } from "./crescent";
 import { polygonSdf } from "./profiles";
 import type { ResolvedModel, ResolvedRing, StandPrimitive } from "./types";
@@ -333,7 +333,7 @@ export interface Pose {
 export function bodyXform(m: ResolvedModel, b: CollisionBody, pose: Pose, chainX?: Xform[]): Xform {
   if (b.sat !== undefined) return { R: mulMM(m.anchorFrame, rotX(pose.sat[b.sat] ?? 0)), t: [0, 0, 0] };
   if (b.body < 0) return { R: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0] };
-  const X = chainX ?? bodyTransforms(m.joints.map((j) => ({ frameInParent: j.frameInParent, fixed: j.type === "fixed" })), pose.chain);
+  const X = chainX ?? bodyTransforms(chainOf(m.joints), pose.chain);
   return X[b.body];
 }
 
@@ -347,7 +347,7 @@ export function restPoseRad(m: ResolvedModel): Pose {
 export function runSweep(m: ResolvedModel, opts: { step?: number; combined?: number } = {}): SweepResult {
   const t0 = Date.now();
   const bodies = buildCollisionBodies(m, opts.step ?? 1.2);
-  const chain = m.joints.map((j) => ({ frameInParent: j.frameInParent, fixed: j.type === "fixed" }));
+  const chain = chainOf(m.joints);
   // degrees of freedom: chain joints 0..J-1, then crescents J..
   const J = m.joints.length;
   const range = (dof: number): [number, number] => {
@@ -460,7 +460,7 @@ export function runSweep(m: ResolvedModel, opts: { step?: number; combined?: num
  */
 export function freeSwingRange(m: ResolvedModel, j: number, stepDeg = 2, marginDeg = 5): { min: number; max: number; full: boolean } | null {
   const bodies = buildCollisionBodies(m, 2);
-  const chain = m.joints.map((jt) => ({ frameInParent: jt.frameInParent, fixed: jt.type === "fixed" }));
+  const chain = chainOf(m.joints);
   const inner = bodies.filter((b) => b.sat === undefined && b.body >= j);
   const outer = bodies.filter((b) => b.sat !== undefined || b.body < j);
   const pairs: { A: CollisionBody; B: CollisionBody; pts: Vec3[] }[] = [];
@@ -497,7 +497,7 @@ export function freeSwingRange(m: ResolvedModel, j: number, stepDeg = 2, marginD
 
 /** Quick collision check at a single pose (viewer live monitor). Returns colliding body ids. */
 export function collisionsAtPose(bodies: CollisionBody[], m: ResolvedModel, anglesRad: number[], stride = 4, satRad: number[] = []): Set<string> {
-  const chain = m.joints.map((j) => ({ frameInParent: j.frameInParent, fixed: j.type === "fixed" }));
+  const chain = chainOf(m.joints);
   const X = bodyTransforms(chain, anglesRad);
   const hits = new Set<string>();
   const pose: Pose = { chain: anglesRad, sat: satRad };

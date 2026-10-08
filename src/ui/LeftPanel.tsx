@@ -54,6 +54,24 @@ const STAND_LABEL: Record<StandKind, string> = {
   "twin-l-arms": "Twin L-arms",
 };
 
+/** Lock position: type an angle or pick a common one. The viewport slider moves it too. */
+function LockAngle({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+  return (
+    <>
+      <NumField label="Locked at" value={value} unit="°" step={5} digits={1} onChange={onChange} prov="The ring is held at this angle. You can also drag its slider in the viewport's joint panel." />
+      <Row label="">
+        <div className="lock-presets">
+          {[-90, -45, 0, 45, 90, 135, 180].map((a) => (
+            <button key={a} className={`chip ${Math.abs(value - a) < 0.05 ? "on" : ""}`} onClick={() => onChange(a)}>
+              {a}°
+            </button>
+          ))}
+        </div>
+      </Row>
+    </>
+  );
+}
+
 function MoonCrescentFields({ which }: { which: "big" | "small" }) {
   const d = useStore((s) => s.design);
   const model = useStore((s) => s.model);
@@ -86,7 +104,7 @@ function MoonCrescentFields({ which }: { which: "big" | "small" }) {
         options={[
           { value: "revolute", label: "Spins freely" },
           { value: "limited", label: "Limited (printed stops)" },
-          { value: "fixed", label: "Fixed" },
+          { value: "fixed", label: "Locked at an angle" },
         ]}
         onChange={(v) =>
           set((x) => {
@@ -95,13 +113,16 @@ function MoonCrescentFields({ which }: { which: "big" | "small" }) {
           })
         }
       />
+      {spec.type === "fixed" && <LockAngle value={spec.initialAngle} onChange={(v) => set((x) => void (x.initialAngle = v), `mlock${which}`)} />}
       {spec.type === "limited" && spec.limits && (
         <Row label="Limits" unit="°">
           <input className="num" type="number" value={spec.limits.min} onChange={(e) => set((x) => void (x.limits!.min = +e.target.value), `ml0${which}`)} />
           <input className="num" type="number" value={spec.limits.max} onChange={(e) => set((x) => void (x.limits!.max = +e.target.value), `ml1${which}`)} />
         </Row>
       )}
-      <NumField label="Initial angle" value={spec.initialAngle} unit="°" step={5} digits={1} onChange={(v) => set((x) => void (x.initialAngle = v), `mi${which}`)} />
+      {spec.type !== "fixed" && (
+        <NumField label="Initial angle" value={spec.initialAngle} unit="°" step={5} digits={1} onChange={(v) => set((x) => void (x.initialAngle = v), `mi${which}`)} />
+      )}
       <NumField label="Axial float" value={spec.axialFloat} unit="mm" step={0.05} digits={2} min={0} onChange={(v) => set((x) => void (x.axialFloat = v), `mf${which}`)} />
       <SelectField label="Material" value={spec.material} options={MATERIAL_OPTS} onChange={(v) => set((x) => void (x.material = v))} />
       <Row label="Color">
@@ -138,7 +159,7 @@ function JointFields({ spec, set, j, model, isAnchor }: { spec: JointSpec; set: 
         options={[
           { value: "revolute", label: "Revolute" },
           { value: "limited", label: "Limited (printed stops)" },
-          { value: "fixed", label: "Fixed" },
+          { value: "fixed", label: "Locked at an angle" },
         ]}
         onChange={(v) =>
           set((s) => {
@@ -147,6 +168,7 @@ function JointFields({ spec, set, j, model, isAnchor }: { spec: JointSpec; set: 
           })
         }
       />
+      {spec.type === "fixed" && <LockAngle value={spec.initialAngle} onChange={(v) => set((s) => void (s.initialAngle = v), `lockat${j}`)} />}
       {spec.type === "limited" && spec.limits && (
         <Row label="Limits" unit="°">
           <input className="num" type="number" value={spec.limits.min} onChange={(e) => set((s) => void (s.limits!.min = +e.target.value), `lmin${j}`)} />
@@ -222,7 +244,9 @@ function JointFields({ spec, set, j, model, isAnchor }: { spec: JointSpec; set: 
         onChange={(v) => set((s) => void (s.thrust = v))}
       />
       <NumField label="Axial float (total)" value={spec.axialFloat} unit="mm" step={0.05} digits={3} min={0} onChange={(v) => set((s) => void (s.axialFloat = v), `float${j}`)} prov={model.provenance[`joint.${j}.pads`]} />
-      <NumField label="Initial angle" value={spec.initialAngle} unit="°" step={5} digits={1} onChange={(v) => set((s) => void (s.initialAngle = v), `init${j}`)} />
+      {spec.type !== "fixed" && (
+        <NumField label="Initial angle" value={spec.initialAngle} unit="°" step={5} digits={1} onChange={(v) => set((s) => void (s.initialAngle = v), `init${j}`)} />
+      )}
       <Row label="Detents" unit="°" hint="Rest angles held by 2 x 1 mm magnets, comma separated">
         <input
           className="text"

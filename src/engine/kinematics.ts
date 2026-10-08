@@ -55,6 +55,13 @@ export function childFrame(axis: Vec3): Mat3 {
 export interface ChainJoint {
   frameInParent: Mat3;
   fixed: boolean;
+  /** angle a fixed (locked) joint is held at, radians */
+  fixedAngle?: number;
+}
+
+/** Chain for resolved joints: locked joints hold their set angle (stored as the initial angle). */
+export function chainOf(joints: { frameInParent: Mat3; type: string; initialAngle: number }[]): ChainJoint[] {
+  return joints.map((j) => ({ frameInParent: j.frameInParent, fixed: j.type === "fixed", fixedAngle: j.initialAngle * DEG }));
 }
 
 /**
@@ -65,7 +72,7 @@ export function bodyTransforms(joints: ChainJoint[], angles: number[]): Xform[] 
   const out: Xform[] = [];
   let parent: Xform = { R: fromCols(EX, [0, 1, 0], EZ), t: [0, 0, 0] };
   joints.forEach((j, i) => {
-    const local: Xform = { R: mulMM(j.frameInParent, rotX(j.fixed ? 0 : (angles[i] ?? 0))), t: [0, 0, 0] };
+    const local: Xform = { R: mulMM(j.frameInParent, rotX(j.fixed ? (j.fixedAngle ?? 0) : (angles[i] ?? 0))), t: [0, 0, 0] };
     const world = composeX(parent, local);
     out.push(world);
     parent = world;

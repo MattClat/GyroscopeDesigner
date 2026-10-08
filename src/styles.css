@@ -654,6 +654,43 @@ input[type="color"] {
   gap: 6px;
   align-items: center;
 }
+.joint-row {
+  grid-template-columns: 90px 1fr 40px 22px;
+}
+.joint-row.locked input[type="range"] {
+  accent-color: var(--warn);
+}
+.lockbtn {
+  width: 22px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0;
+}
+.lockbtn:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+.lockbtn.on {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 60%, var(--line));
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+}
+.lock-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+.lock-presets button {
+  font-size: 11px;
+  padding: 1px 6px;
+}
 .joint-row .jl {
   overflow: hidden;
   text-overflow: ellipsis;

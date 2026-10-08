@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import { assemblySequence } from "../engine/assembly";
-import { bodyTransforms } from "../engine/kinematics";
+import { bodyTransforms, chainOf } from "../engine/kinematics";
 import { buildCollisionBodies, collisionsAtPose } from "../engine/sweep";
 import type { ResolvedModel } from "../engine/types";
 import type { Vec3 } from "../engine/vec";
@@ -35,17 +35,18 @@ const BRASS = "#d4b052";
 export function satPoseAngles(m: ResolvedModel, view: ViewState): number[] {
   const cs = m.moon?.crescents ?? [];
   if (view.poseMode === "rest") return cs.map((c) => c.restAngle);
-  if (view.poseMode === "zero") return cs.map(() => 0);
-  if (view.poseMode === "custom") return cs.map((c, i) => view.satAngles[i] ?? c.initialAngle);
+  if (view.poseMode === "zero") return cs.map((c) => (c.type === "fixed" ? c.initialAngle : 0));
+  if (view.poseMode === "custom") return cs.map((c, i) => (c.type === "fixed" ? c.initialAngle : (view.satAngles[i] ?? c.initialAngle)));
   return cs.map((c) => c.initialAngle);
 }
 
 export function poseAngles(m: ResolvedModel, view: ViewState): number[] {
   const J = m.joints.length;
   if (view.poseMode === "rest") return m.restPose.angles.slice(0, J);
-  if (view.poseMode === "zero") return Array(J).fill(0);
   const init = m.joints.map((j) => j.initialAngle);
-  if (view.poseMode === "custom") return init.map((a, i) => view.angles[i] ?? a);
+  const locked = (i: number) => m.joints[i].type === "fixed";
+  if (view.poseMode === "zero") return init.map((a, i) => (locked(i) ? a : 0));
+  if (view.poseMode === "custom") return init.map((a, i) => (locked(i) ? a : (view.angles[i] ?? a)));
   return init;
 }
 
@@ -218,7 +219,7 @@ export function Scene() {
   const J = model.joints.length;
   const angles = useMemo(() => poseAngles(model, view), [model, view]);
   const satAngles = useMemo(() => satPoseAngles(model, view), [model, view]);
-  const chain = useMemo(() => model.joints.map((j) => ({ frameInParent: j.frameInParent, fixed: j.type === "fixed" })), [model]);
+  const chain = useMemo(() => chainOf(model.joints), [model]);
 
   // clipping plane for the section view
   const clip = useMemo(() => {

@@ -153,3 +153,18 @@ describe("moon crescents on the anchor axis", () => {
     expect(runDrc(m).findings.some((f) => f.rule === "ENV-04")).toBe(true);
   });
 });
+
+describe("locking a ring at an angle", () => {
+  it("ring B locked at 45° is held there, the ball stays level, and the leveling note appears", () => {
+    const d = presetById("moon-axis")!.make();
+    d.rings[1].joint.type = "fixed";
+    d.rings[1].joint.initialAngle = 45;
+    const m = resolve(d);
+    expect(m.restPose.angles[1]).toBeCloseTo(45, 6);
+    expect(m.restPose.platformTilt).toBeLessThan(1);
+    const drc = runDrc(m, runSweep(m));
+    expect(drc.findings.filter((f) => f.severity === "error").map((f) => f.message)).toEqual([]);
+    expect(drc.findings.some((f) => f.key === "LOCK:1")).toBe(true);
+    expect(drc.findings.find((f) => f.key === "LOCK:leveling")?.message).toMatch(/1 axis/);
+  });
+});

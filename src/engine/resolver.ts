@@ -380,7 +380,7 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
   // the platform is made level at the gravity rest pose (from the previous pass; starts at the initial angles),
   // so lopsided rings such as crescents still leave the ball level where the sculpture actually settles
   const restGuess = bodyTransforms(
-    frames.map((F, j) => ({ frameInParent: F, fixed: jointSpecs[j].type === "fixed" })),
+    frames.map((F, j) => ({ frameInParent: F, fixed: jointSpecs[j].type === "fixed", fixedAngle: jointSpecs[j].initialAngle * DEG })),
     st.restAng,
   );
   const upBody = mulMV(transpose(restGuess[platformBody].R), EZ);
@@ -938,7 +938,7 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
   }
 
   // ---- gravity rest pose (coordinate descent on potential energy)
-  const chain = frames.map((F, j) => ({ frameInParent: F, fixed: jointSpecs[j].type === "fixed" }));
+  const chain = frames.map((F, j) => ({ frameInParent: F, fixed: jointSpecs[j].type === "fixed", fixedAngle: jointSpecs[j].initialAngle * DEG }));
   const energy = (ang: number[]) => {
     const X = bodyTransforms(chain, ang);
     let U = 0;

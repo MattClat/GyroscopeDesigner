@@ -780,6 +780,31 @@ export function runDrc(m: ResolvedModel, sweep?: SweepResult | null): DrcResult 
     }
   }
 
+  // ---------------- locked joints
+  const lockedJoints = m.joints.filter((j) => j.type === "fixed" && j.config !== "frame" && j.pivots.length > 0);
+  for (const jt of lockedJoints)
+    add({
+      key: `LOCK:${jt.index}`,
+      rule: "PHY-01",
+      severity: "info",
+      message: `${jt.label} is locked at ${f2(jt.initialAngle, 0)}°: set it with the printed angle jig, then glue the pins in both parts (or add a drop of glue between the thrust pads).`,
+      parts: [partJoint(jt.index)],
+    });
+  if (lockedJoints.length) {
+    const pb = m.platform.body;
+    const leveling = m.subassemblies.filter((s) => s.joint <= pb && !s.axisVertical && m.joints[s.joint].type !== "fixed").length;
+    add({
+      key: "LOCK:leveling",
+      rule: "PHY-02",
+      severity: leveling === 0 ? "warning" : "info",
+      message:
+        leveling === 0
+          ? "With these joints locked, nothing lets the ball platform swing level: it is only level while the stand is."
+          : `With ${lockedJoints.map((j) => j.label.split(" → ")[1]).join(", ")} locked, the ball platform self-levels about ${leveling} axis${leveling > 1 ? "es" : ""}.`,
+      parts: ["platform"],
+    });
+  }
+
   // ---------------- PHY-01
   for (const s of m.subassemblies) {
     if (s.status === "top-heavy") {
