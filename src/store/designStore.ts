@@ -121,7 +121,8 @@ export const useStore = create<Store>((set, get) => ({
       fn(d);
       d.meta.modified = new Date().toISOString();
     });
-    if (patches.length <= 1) return; // only the modified stamp changed
+    // nothing but the modified stamp changed (counting patches fails when the stamp itself is unchanged)
+    if (!patches.some((p) => !(p.path[0] === "meta" && p.path[1] === "modified"))) return;
     const now = Date.now();
     const last = past[past.length - 1];
     let newPast: HistoryEntry[];

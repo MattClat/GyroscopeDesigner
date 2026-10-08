@@ -8,6 +8,8 @@ import {
   makeBaseBox,
   makeCylinder,
   makeSphere,
+  cast,
+  getOC,
   measureVolume,
   type Shape3D,
 } from "replicad";
@@ -164,6 +166,40 @@ function planDrawing(plan: [number, number][]) {
 }
 
 /** Volume of a shape, or 0 when OpenCascade can't evaluate it (a failed boolean). */
+/** OpenCascade's own topology + geometry check (BRepCheck_Analyzer). */
+export function isValidShape(s: Shape3D): boolean {
+  try {
+    type Analyzer = { IsValid_1?: () => boolean; IsValid?: () => boolean; delete: () => void };
+    const oc = getOC() as unknown as { BRepCheck_Analyzer: new (s: unknown, geom: boolean, par: boolean, exact: boolean) => Analyzer };
+    const an = new oc.BRepCheck_Analyzer((s as unknown as { wrapped: unknown }).wrapped, true, false, false);
+    const ok = an.IsValid_1 ? an.IsValid_1() : !!an.IsValid?.();
+    an.delete();
+    return ok;
+  } catch {
+    return true; // checker unavailable: fall back to the volume test alone
+  }
+}
+
+/**
+ * Fuse / cut without replicad's SimplifyResult (ShapeUpgrade_UnifySameDomain), which merges faces lying
+ * on the same surface after the boolean. On torus faces (flat-tube rings) that merge leaves solids that
+ * fail OpenCascade's validity check, and later booleans on them come back empty.
+ */
+export function rawBoolean(op: "fuse" | "cut", a: Shape3D, b: Shape3D): Shape3D {
+  type Builder = { Build: () => void; Shape: () => unknown; HasErrors?: () => boolean; delete: () => void };
+  const oc = getOC() as unknown as { BRepAlgoAPI_Fuse: new (a: unknown, b: unknown) => Builder; BRepAlgoAPI_Cut: new (a: unknown, b: unknown) => Builder };
+  const wa = (a as unknown as { wrapped: unknown }).wrapped;
+  const wb = (b as unknown as { wrapped: unknown }).wrapped;
+  const builder = op === "fuse" ? new oc.BRepAlgoAPI_Fuse(wa, wb) : new oc.BRepAlgoAPI_Cut(wa, wb);
+  try {
+    builder.Build();
+    if (builder.HasErrors?.()) throw new Error(`${op} failed`);
+    return cast(builder.Shape() as Parameters<typeof cast>[0]) as Shape3D;
+  } finally {
+    builder.delete();
+  }
+}
+
 export function safeVolume(s: Shape3D | null | undefined): number {
   if (!s) return 0;
   try {
@@ -318,19 +354,42 @@ function finishPart(p: PartAcc, warn: (msg: string) => void): Shape3D {
       failed.push(`${what} (no placement applied cleanly)`);
       return;
     }
-    try {
-      const next = op === "fuse" ? s.fuse(tool) : s.cut(tool);
-      const v = safeVolume(next);
-      // a fuse never removes material, a cut never adds it; anything else is a failed boolean
-      // (with a tolerance for volume round-off: crush ribs add only a fraction of a mm3)
-      const tol = Math.max(0.5, vol * 1e-4);
-      const ok = v > 0 && (op === "fuse" ? v >= vol - tol : v <= vol + tol && v > vol * 0.3);
-      if (!ok) throw new Error(`volume ${vol.toFixed(0)} -> ${v.toFixed(0)}`);
-      s = next;
-      vol = v;
-    } catch (e) {
-      failed.push(`${what} (${e instanceof Error ? e.message : "boolean failed"})`);
+    // A boolean can return a solid with a plausible volume that OpenCascade itself flags as invalid;
+    // every later boolean on it then fails. Booleans are numerically fragile near seams, so retry with
+    // the tool turned a few hundredths of a degree about the part axis (<= 0.03 mm at the rim) and keep
+    // the first valid result; an invalid one is used only when no attempt is valid.
+    const tol = Math.max(0.5, vol * 1e-4);
+    let fallback: { shape: Shape3D; v: number } | null = null;
+    let lastErr = "boolean failed";
+    for (const nudge of [0, 0.013, -0.017, 0.029]) {
+      try {
+        const t = nudge === 0 ? tool : (tool.clone().rotate(nudge, [0, 0, 0], [0, 0, 1]) as Shape3D);
+        const next = rawBoolean(op, s, t);
+        const v = safeVolume(next);
+        // a fuse never removes material, a cut never adds it; anything else is a failed boolean
+        // (with a tolerance for volume round-off: crush ribs add only a fraction of a mm3)
+        const ok = v > 0 && (op === "fuse" ? v >= vol - tol : v <= vol + tol && v > vol * 0.3);
+        if (!ok) {
+          lastErr = `volume ${vol.toFixed(0)} -> ${v.toFixed(0)}`;
+          continue;
+        }
+        if (isValidShape(next)) {
+          s = next;
+          vol = v;
+          return;
+        }
+        fallback ??= { shape: next, v };
+        lastErr = "result failed the OpenCascade validity check";
+      } catch (e) {
+        lastErr = e instanceof Error ? e.message : "boolean failed";
+      }
     }
+    if (fallback) {
+      s = fallback.shape;
+      vol = fallback.v;
+      return;
+    }
+    failed.push(`${what} (${lastErr})`);
   };
   p.fuse.forEach((t, i) => step(t, "fuse", `pad/boss ${i + 1}`));
   p.cut.forEach((t, i) => step(t, "cut", `hole/pocket ${i + 1}`));

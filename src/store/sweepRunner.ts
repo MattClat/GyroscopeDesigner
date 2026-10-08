@@ -12,9 +12,21 @@ export function runSweepTest(): Promise<SweepResult | null> {
   const id = ++seq;
   return new Promise((resolveP) => {
     const w = worker!;
+    const detach = () => {
+      w.removeEventListener("message", onMsg);
+      w.removeEventListener("error", onErr);
+    };
+    // a worker that fails to load never answers: report it instead of leaving the sweep "running"
+    const onErr = (ev: ErrorEvent) => {
+      detach();
+      worker = null;
+      w.terminate();
+      useStore.getState().setSweep({ status: "error", error: ev.message || "Sweep worker failed to start" });
+      resolveP(null);
+    };
     const onMsg = (e: MessageEvent<{ id: number; result?: SweepResult; error?: string }>) => {
       if (e.data.id !== id) return;
-      w.removeEventListener("message", onMsg);
+      detach();
       if (e.data.error || !e.data.result) {
         useStore.getState().setSweep({ status: "error", error: e.data.error ?? "Sweep failed" });
         resolveP(null);
@@ -28,6 +40,7 @@ export function runSweepTest(): Promise<SweepResult | null> {
       resolveP(e.data.result);
     };
     w.addEventListener("message", onMsg);
+    w.addEventListener("error", onErr);
     w.postMessage({ id, design });
   });
 }

@@ -209,6 +209,7 @@ The spec's ENV/FIT/MFG/ASM/PHY/ARC/LIM rules, plus these additions:
 | GEO-01 | Pivot bosses on one ring don't overlap |
 | GEO-02 | The moon layout uses the side-trunnion anchor |
 | ENV-04 | The crescents clear each other and the inner gimbal at every angle |
+| LIM-02 | Swing limits are in order (error) and contain the joint's initial angle (warning) |
 
 Locked joints add info notes about gluing and how many axes still self-level.
 
@@ -333,6 +334,20 @@ swing-limit fitting, the Size tab, collapsible panels.
   - or mount both crescents on the anchor axis with a separate inner gimbal (the main design now).
 - **A "fixed" joint must hold an angle, not 0°.** Locking needed a lock angle in the kinematics
   (`fixedAngle`), not just a flag.
+- **A limited joint rests against its stop.** The rest-pose search must clamp to the limits, including
+  its golden-section refinement, or a ±20° joint settles at 30°.
+- **Fixed-point iterations can cycle.** With an innermost crescent the rest pose flipped between 0° and
+  −180° every pass: the auto ballast differed between the two poses and tipped the "already stable?"
+  test each time, and the platform ended up 47° off level. Once a pose repeats, the resolver now pins it
+  (`pinRest`) and lets the ballast and leveling settle around it.
+- **Offer quick fixes that work.** Applying every DRC fix to random designs found ones that didn't clear
+  their finding:
+  - pin lengths rounded outside the required range;
+  - a float target change on a joint with no thrust pads;
+  - a running-gap change for a crescent sized against its parent;
+  - a too-small wall increase;
+  - a fix that unlocked a locked joint;
+  - a counterweight fix that could crash.
 
 ### Sweep and collisions
 
@@ -369,6 +384,21 @@ swing-limit fitting, the Size tab, collapsible panels.
   - Cut with oversized tools (1 mm beyond each wall) so no faces coincide.
 - **Check the exporter against something independent.** Part volumes against the analytic mass model
   and overall size against the assembly's bounding box are both in the tests.
+- **replicad's `fuse`/`cut` merge same-surface faces after every boolean (`SimplifyResult`), and on
+  torus faces that corrupts the solid.**
+  - Flat-tube rings (minimal-2) passed the volume check after a cap counterbore, but every later
+    boolean came back empty, so the hoop lost its pivot holes, pockets and ribs.
+  - The per-feature booleans now call `BRepAlgoAPI_Fuse`/`Cut` directly (`rawBoolean`).
+  - Each result must pass `BRepCheck_Analyzer` (`isValidShape`); if it doesn't, the tool is retried
+    turned a few hundredths of a degree.
+  - The earlier revolved-arc trouble above may have been the same merge step.
+- **A plausible volume doesn't make a valid solid.** OpenCascade booleans can also adjust their inputs'
+  tolerances in place, so check validity on the result you keep.
+- **Stress-test with random designs.**
+  - Resolving and checking a thousand random variants found no crashes, but it did find the joint-limit,
+    rest-pose and quick-fix bugs above.
+  - Building 110 random designs through OpenCascade found the corrupted flat-tube rings, which the
+    hand-picked tests missed.
 
 ---
 

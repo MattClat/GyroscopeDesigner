@@ -53,6 +53,10 @@ export async function exportCad(kind: CadExportKind, mode: GeometryMode, pose: P
     const onMsg = (e: MessageEvent<CadResponse>) => {
       if (e.data.id !== id) return;
       if (e.data.progress) onProgress(e.data.progress);
+      if (e.data.error || e.data.done) {
+        w.removeEventListener("error", onErr);
+        w.removeEventListener("messageerror", onErr);
+      }
       if (e.data.error) {
         w.removeEventListener("message", onMsg);
         useStore.getState().notify(`CAD export failed: ${e.data.error}`);
@@ -63,7 +67,19 @@ export async function exportCad(kind: CadExportKind, mode: GeometryMode, pose: P
         resolveP(e.data.done);
       }
     };
+    // a worker that dies (failed to load, out of memory) never answers: report it instead of hanging
+    const onErr = (ev: ErrorEvent | MessageEvent) => {
+      w.removeEventListener("message", onMsg);
+      w.removeEventListener("error", onErr);
+      w.removeEventListener("messageerror", onErr);
+      worker = null;
+      w.terminate();
+      useStore.getState().notify(`CAD export failed: ${"message" in ev && ev.message ? ev.message : "the CAD worker stopped"}`);
+      resolveP(null);
+    };
     w.addEventListener("message", onMsg);
+    w.addEventListener("error", onErr);
+    w.addEventListener("messageerror", onErr);
     const req: CadRequest = { id, design, mode, pose, parts: kind === "package" };
     w.postMessage(req);
   });

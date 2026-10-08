@@ -18,7 +18,7 @@ import { PRESETS } from "../model/presets";
 import type { AnchorStyle, GyroDesign, JointSpec, MaterialId, MoonCrescentSpec, ProfileKind, RingSpec, StandKind } from "../model/schema";
 import { MAX_RINGS } from "../model/schema";
 import { useStore } from "../store/designStore";
-import { AngleDial, AutoField, CheckField, NumField, Row, Section, SelectField, Sub, TextField, TolField } from "./fields";
+import { AngleDial, AutoField, CheckField, NumField, NumInput, Row, Section, SelectField, Sub, TextField, TolField } from "./fields";
 
 type Upd = (fn: (d: Draft<GyroDesign>) => void, key?: string) => void;
 
@@ -116,8 +116,8 @@ function MoonCrescentFields({ which }: { which: "big" | "small" }) {
       {spec.type === "fixed" && <LockAngle value={spec.initialAngle} onChange={(v) => set((x) => void (x.initialAngle = v), `mlock${which}`)} />}
       {spec.type === "limited" && spec.limits && (
         <Row label="Limits" unit="°">
-          <input className="num" type="number" value={spec.limits.min} onChange={(e) => set((x) => void (x.limits!.min = +e.target.value), `ml0${which}`)} />
-          <input className="num" type="number" value={spec.limits.max} onChange={(e) => set((x) => void (x.limits!.max = +e.target.value), `ml1${which}`)} />
+          <NumInput value={spec.limits.min} step={1} digits={1} onCommit={(v) => set((x) => void (x.limits!.min = v), `ml0${which}`)} />
+          <NumInput value={spec.limits.max} step={1} digits={1} onCommit={(v) => set((x) => void (x.limits!.max = v), `ml1${which}`)} />
         </Row>
       )}
       {spec.type !== "fixed" && (
@@ -171,8 +171,8 @@ function JointFields({ spec, set, j, model, isAnchor }: { spec: JointSpec; set: 
       {spec.type === "fixed" && <LockAngle value={spec.initialAngle} onChange={(v) => set((s) => void (s.initialAngle = v), `lockat${j}`)} />}
       {spec.type === "limited" && spec.limits && (
         <Row label="Limits" unit="°">
-          <input className="num" type="number" value={spec.limits.min} onChange={(e) => set((s) => void (s.limits!.min = +e.target.value), `lmin${j}`)} />
-          <input className="num" type="number" value={spec.limits.max} onChange={(e) => set((s) => void (s.limits!.max = +e.target.value), `lmax${j}`)} />
+          <NumInput value={spec.limits.min} step={1} digits={1} onCommit={(v) => set((s) => void (s.limits!.min = v), `lmin${j}`)} />
+          <NumInput value={spec.limits.max} step={1} digits={1} onCommit={(v) => set((s) => void (s.limits!.max = v), `lmax${j}`)} />
         </Row>
       )}
       {!isAnchor && (
@@ -182,7 +182,7 @@ function JointFields({ spec, set, j, model, isAnchor }: { spec: JointSpec; set: 
             onClick={() => {
               const r = freeSwingRange(model, j);
               if (!r) {
-                useStore.getState().notify("This joint already collides at its rest pose.");
+                useStore.getState().notify("No collision-free swing around the rest pose: it collides there or within 2°.");
                 return;
               }
               set((s) => {
@@ -946,8 +946,8 @@ export function LeftPanel() {
           <CheckField label="Ream after pressing" value={d.hardware.ream.enabled} onChange={(v) => upd((x) => void (x.hardware.ream.enabled = v))} prov="Plan to ream every bushing after pressing; FIT-01 then uses the ream range." />
           {d.hardware.ream.enabled && (
             <Row label="Ream range" unit="mm">
-              <input className="num" type="number" step={0.001} value={d.hardware.ream.min} onChange={(e) => upd((x) => void (x.hardware.ream.min = +e.target.value), "rmin")} />
-              <input className="num" type="number" step={0.001} value={d.hardware.ream.max} onChange={(e) => upd((x) => void (x.hardware.ream.max = +e.target.value), "rmax")} />
+              <NumInput value={d.hardware.ream.min} step={0.001} digits={3} onCommit={(v) => upd((x) => void (x.hardware.ream.min = v), "rmin")} />
+              <NumInput value={d.hardware.ream.max} step={0.001} digits={3} onCommit={(v) => upd((x) => void (x.hardware.ream.max = v), "rmax")} />
             </Row>
           )}
         </Sub>
@@ -993,12 +993,12 @@ export function LeftPanel() {
         )}
         <NumField label="Bore closure factor" value={d.process.closureFactor} step={0.05} digits={2} onChange={(v) => upd((x) => void (x.process.closureFactor = v), "cf")} prov="Fraction of press interference that closes the bushing bore: 0.3 printed, 0.8 metal. Calibratable." />
         <Row label="Slip fit" unit="mm">
-          <input className="num" type="number" step={0.01} value={d.process.slipFit[0]} onChange={(e) => upd((x) => void (x.process.slipFit = [+e.target.value, x.process.slipFit[1]]), "sf0")} />
-          <input className="num" type="number" step={0.01} value={d.process.slipFit[1]} onChange={(e) => upd((x) => void (x.process.slipFit = [x.process.slipFit[0], +e.target.value]), "sf1")} />
+          <NumInput value={d.process.slipFit[0]} step={0.01} digits={3} onCommit={(v) => upd((x) => void (x.process.slipFit = [v, x.process.slipFit[1]]), "sf0")} />
+          <NumInput value={d.process.slipFit[1]} step={0.01} digits={3} onCommit={(v) => upd((x) => void (x.process.slipFit = [x.process.slipFit[0], v]), "sf1")} />
         </Row>
         <Row label="Build volume" unit="mm">
           {(["x", "y", "z"] as const).map((k) => (
-            <input key={k} className="num" type="number" value={d.process.buildVolume[k]} onChange={(e) => upd((x) => void (x.process.buildVolume[k] = +e.target.value), `bv${k}`)} />
+            <NumInput key={k} value={d.process.buildVolume[k]} step={1} digits={1} onCommit={(v) => upd((x) => void (x.process.buildVolume[k] = v), `bv${k}`)} />
           ))}
         </Row>
       </Section>

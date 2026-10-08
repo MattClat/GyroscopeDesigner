@@ -98,6 +98,8 @@ interface IterState {
   protrusion: number[];
   ballast: number;
   cgHeight: number | null;
+  /** keep restAng as the rest pose instead of searching again (set once the search starts flip-flopping) */
+  pinRest?: boolean;
 }
 
 export function resolve(design: GyroDesign): ResolvedModel {
@@ -112,7 +114,8 @@ export function resolve(design: GyroDesign): ResolvedModel {
     cgHeight: null,
   };
   let model: ResolvedModel | null = null;
-  for (let it = 0; it < 6; it++) {
+  const history: number[][] = [];
+  for (let it = 0; it < 8; it++) {
     const res = resolveOnce(design, st);
     model = res.model;
     const conv =
@@ -120,7 +123,12 @@ export function resolve(design: GyroDesign): ResolvedModel {
       Math.abs(res.next.ballast - st.ballast) < 0.02 &&
       res.next.protrusion.every((p, i) => Math.abs(p - st.protrusion[i]) < 0.01) &&
       res.next.restAng.every((a, i) => Math.abs(a - (st.restAng[i] ?? 0)) < 0.002);
-    st = res.next;
+    // The rest pose can flip between two equilibria from pass to pass (the auto ballast differs between
+    // them and tips the choice). Once a pose repeats, pin it and let ballast and leveling settle there.
+    const prevRest = history.length >= 2 ? history[history.length - 2] : null;
+    const repeats = !conv && !st.pinRest && prevRest && res.next.restAng.every((a, i) => Math.abs(wrapPi(a - (prevRest[i] ?? 0))) < 0.002);
+    history.push(res.next.restAng);
+    st = repeats ? { ...res.next, pinRest: true } : { ...res.next, pinRest: st.pinRest };
     if (conv && it > 0) break;
   }
   const t1 = typeof performance !== "undefined" ? performance.now() : Date.now();
@@ -953,8 +961,21 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
   // If the initial pose is already a stable equilibrium of the whole sculpture with the platform level
   // there (e.g. symmetric rings, or rings a hair top-heavy that the hanging platform keeps upright),
   // keep it. Only lopsided designs (crescents, C-rings) need the rings-only search below.
+  // a limited joint can only rest within its stops
+  const stops = (j: number): [number, number] | null => {
+    const s = jointSpecs[j];
+    return s.type === "limited" && s.limits && s.limits.min < s.limits.max ? [s.limits.min * DEG, s.limits.max * DEG] : null;
+  };
+  const clampStops = (j: number, a: number) => {
+    const lim = stops(j);
+    if (!lim) return a;
+    const mid = (lim[0] + lim[1]) / 2;
+    return Math.min(lim[1], Math.max(lim[0], mid + wrapPi(a - mid)));
+  };
   const init = initialAngles(design).slice(0, J);
   while (init.length < J) init.push(0);
+  for (let j = 0; j < J; j++) init[j] = clampStops(j, init[j]);
+  for (let j = 0; j < J; j++) restAng[j] = clampStops(j, restAng[j]);
   const platMass = combineMass([platform.mass, platform.ballMass]);
   const pDrop = Math.max(0, -dot(platform.up, platMass.c)); // platform CG distance below the center, along -up
   const X0 = bodyTransforms(chain, init);
@@ -977,13 +998,13 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
     const curv = (ep - 2 * e0 + em) / (hStep * hStep);
     return Math.abs(torque) < 1e-4 * scaleE && curv > -1e-3 * scaleE;
   });
-  if (initStable) for (let j = 0; j < J; j++) restAng[j] = init[j];
-  for (let sweep = 0; sweep < (initStable ? 0 : 3); sweep++) {
+  if (initStable && !st.pinRest) for (let j = 0; j < J; j++) restAng[j] = init[j];
+  for (let sweep = 0; sweep < (initStable || st.pinRest ? 0 : 3); sweep++) {
     for (let j = 0; j < J; j++) {
       if (jointSpecs[j].type === "fixed") continue;
-      const lim = jointSpecs[j].type === "limited" && jointSpecs[j].limits ? jointSpecs[j].limits! : null;
-      const lo = lim ? lim.min * DEG : -Math.PI;
-      const hi = lim ? lim.max * DEG : Math.PI;
+      const lim = stops(j);
+      const lo = lim ? lim[0] : -Math.PI;
+      const hi = lim ? lim[1] : Math.PI;
       let best = restAng[j];
       let bestU = energy(restAng);
       const trial = [...restAng];
@@ -995,9 +1016,9 @@ function resolveOnce(design: GyroDesign, st: IterState): { model: ResolvedModel;
           best = trial[j];
         }
       }
-      // golden-section refine around the best sample
-      let a = best - (hi - lo) / 72;
-      let b = best + (hi - lo) / 72;
+      // golden-section refine around the best sample (never past a stop)
+      let a = lim ? Math.max(lo, best - (hi - lo) / 72) : best - (hi - lo) / 72;
+      let b = lim ? Math.min(hi, best + (hi - lo) / 72) : best + (hi - lo) / 72;
       for (let it = 0; it < 30; it++) {
         const m1 = b - (b - a) * 0.618;
         const m2 = a + (b - a) * 0.618;
@@ -1152,6 +1173,9 @@ function buildBom(
         purchased: false,
       });
   if (platformJoint) lines.push({ item: "Platform", qty: 1, material: MATERIALS[design.platform.material].label, stock: "with pivot arms", purchased: false });
+  if (platform.topSeat)
+    lines.push({ item: "Top cup", qty: 1, material: MATERIALS[design.platform.material].label, stock: "double-cup top seat; glue in after the ball", purchased: false });
+  if (platform.pocket) lines.push({ item: "Ballast cover", qty: 1, material: MATERIALS[design.platform.material].label, stock: `Ø${fmt(2 * (platform.pocket.r + platform.pocket.wall), 1)} x 1 mm disc`, purchased: false });
   lines.push({ item: `Stand (${stand.kind})`, qty: 1, material: MATERIALS[design.stand.material].label, stock: stand.base ? `base Ø${fmt(2 * stand.base.radius, 0)} mm` : "", purchased: false });
   let bushings = 0;
   let washers = 0;
@@ -1211,7 +1235,9 @@ function buildBom(
       stock: `${fmt(platform.ballast.mass, 1)} g`,
       purchased: true,
     });
-  const detents = joints.reduce((s, j) => s + (design.rings[j.index]?.joint.detents?.length ?? 0), 0);
+  // joint 0 is the anchor (its spec is on the anchor), joint N the jointed platform
+  const specOf = (j: number) => (j === 0 ? design.anchor.joint : j < N ? design.rings[j].joint : design.platform.joint);
+  const detents = joints.reduce((s, j) => s + (specOf(j.index).detents?.length ?? 0), 0);
   if (detents) lines.push({ item: "PURCHASED_Magnet 2 x 1 mm N52", qty: detents * 2, material: "NdFeB", stock: "2 x 1 mm disc", purchased: true });
   lines.push({ item: "Light machine oil", qty: 1, material: "", stock: "1 drop per bushing", purchased: true });
   return lines;

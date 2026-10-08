@@ -196,7 +196,16 @@ export function buildCollisionBodies(m: ResolvedModel, step = 1.2): CollisionBod
     }
     return { id, name: r.name, body, sat, points: pts, sdf, rMin: Math.max(0, rMin), rMax };
   };
-  for (let i = 0; i < N; i++) bodies.push(ringBody(m.rings[i], feats[i], `ring:${m.design.rings[i].id}`, i));
+  for (let i = 0; i < N; i++) {
+    // a C-ring's rounded ends reach past its arc: half-wall cylinders at both ends (as the CAD builds them)
+    const r = m.rings[i];
+    if (!r.arc.full && !r.plan && r.arc.endStyle === "round")
+      for (const a of [r.arc.start, r.arc.end]) {
+        const c = [r.Rmid * Math.cos(a), r.Rmid * Math.sin(a)];
+        feats[i].push({ a: [c[0], c[1], r.zMin], b: [c[0], c[1], r.zMax], r: r.t / 2 });
+      }
+    bodies.push(ringBody(r, feats[i], `ring:${m.design.rings[i].id}`, i));
+  }
   // platform
   const pl = m.platform;
   const u = pl.up;
@@ -498,7 +507,10 @@ export function freeSwingRange(m: ResolvedModel, j: number, stepDeg = 2, marginD
   let lo = a0;
   while (lo > a0 - 180 && !hits(lo - stepDeg)) lo -= stepDeg;
   const full = hi >= a0 + 180 && lo <= a0 - 180;
-  return full ? { min: -180, max: 180, full } : { min: lo + marginDeg, max: hi - marginDeg, full };
+  if (full) return { min: -180, max: 180, full };
+  // keep the safety margin only while some swing is left inside it
+  const m_ = Math.min(marginDeg, Math.max(0, (hi - lo) / 2 - 1));
+  return hi - lo >= 2 ? { min: lo + m_, max: hi - m_, full } : null;
 }
 
 /** Quick collision check at a single pose (viewer live monitor). Returns colliding body ids. */

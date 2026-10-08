@@ -45,6 +45,7 @@ export const RULES: RuleDef[] = [
   { id: "GEO-01", rule: "Pivot bosses on the same ring don't overlap", severity: "error" },
   { id: "GEO-02", rule: "Moon crescents need a two-sided horizontal anchor (side trunnion)", severity: "error" },
   { id: "LIM-01", rule: "Ring count is between 1 and 5", severity: "error" },
+  { id: "LIM-02", rule: "Swing limits are in order and contain the joint's initial angle", severity: "warning" },
 ];
 
 export interface Fix {
@@ -113,6 +114,41 @@ export function runDrc(m: ResolvedModel, sweep?: SweepResult | null): DrcResult 
       fix: d.rings.length > MAX_RINGS ? { label: `Remove rings beyond ${MAX_RINGS}`, apply: (x) => void x.rings.splice(MAX_RINGS) } : undefined,
     });
 
+  // ---------------- LIM-02: swing limits
+  {
+    const named: { key: string; label: string; spec: { type: string; limits?: { min: number; max: number }; initialAngle: number }; part: string; fix: (x: GyroDesign) => { limits?: { min: number; max: number }; initialAngle: number } }[] = [
+      ...m.joints.map((jt) => ({ key: `joint:${jt.index}`, label: jt.label, spec: jointSpecRef(d, jt.index), part: partJoint(jt.index), fix: (x: GyroDesign) => jointSpecRef(x, jt.index) })),
+      ...(d.moon?.enabled
+        ? (["big", "small"] as const).map((w) => ({ key: `moon:${w}`, label: d.moon![w].name, spec: d.moon![w], part: `moon-${w}`, fix: (x: GyroDesign) => x.moon![w] }))
+        : []),
+    ];
+    for (const n of named) {
+      const lim = n.spec.type === "limited" ? n.spec.limits : undefined;
+      if (!lim) continue;
+      if (!(lim.min < lim.max))
+        add({
+          key: `LIM-02:${n.key}:order`,
+          rule: "LIM-02",
+          severity: "error",
+          message: `${n.label}: swing limits ${f2(lim.min, 0)}…${f2(lim.max, 0)}° are reversed or empty, so the joint can't move.`,
+          parts: [n.part],
+          fix: { label: "Swap the limits", apply: (x) => { const s = n.fix(x); if (s.limits) s.limits = { min: Math.min(lim.min, lim.max), max: Math.max(lim.min, lim.max) }; } },
+        });
+      else if (n.spec.initialAngle < lim.min || n.spec.initialAngle > lim.max)
+        add({
+          key: `LIM-02:${n.key}:initial`,
+          rule: "LIM-02",
+          severity: "warning",
+          message: `${n.label}: initial angle ${f2(n.spec.initialAngle, 0)}° is outside its ${f2(lim.min, 0)}…${f2(lim.max, 0)}° swing; it rests against the nearer stop.`,
+          parts: [n.part],
+          fix: {
+            label: "Move the initial angle inside the limits",
+            apply: (x) => { const s = n.fix(x); s.initialAngle = Math.min(lim.max, Math.max(lim.min, s.initialAngle)); },
+          },
+        });
+    }
+  }
+
   // ---------------- moon crescents on the anchor axis
   const moon = m.moon;
   if (moon) {
@@ -163,6 +199,7 @@ export function runDrc(m: ResolvedModel, sweep?: SweepResult | null): DrcResult 
           parts: [c.id],
           fix: { label: "Let its radius size itself", apply: (x) => void (x.moon![c.key].radius = "auto") },
         });
+      const cWant = c.pin.ok ? null : pinLengthToStock(c.pin);
       if (!c.pin.ok)
         add({
           key: `FIT-03:${c.key}`,
@@ -170,14 +207,16 @@ export function runDrc(m: ResolvedModel, sweep?: SweepResult | null): DrcResult 
           severity: "error",
           message: `${c.name}: ${c.pin.note}`,
           parts: [c.id],
-          fix: {
-            label: `Add ${Math.round(c.pin.ideal)} mm pins to the stocked lengths`,
-            apply: (x) => {
-              const L = Math.round(c.pin.ideal);
-              if (!x.hardware.pin.availableLengths.includes(L)) x.hardware.pin.availableLengths.push(L);
-              x.hardware.pin.availableLengths.sort((a, b) => a - b);
-            },
-          },
+          fix:
+            cWant !== null
+              ? {
+                  label: `Add ${cWant} mm pins to the stocked lengths`,
+                  apply: (x) => {
+                    if (!x.hardware.pin.availableLengths.includes(cWant)) x.hardware.pin.availableLengths.push(cWant);
+                    x.hardware.pin.availableLengths.sort((a, b) => a - b);
+                  },
+                }
+              : undefined,
         });
       const fl = c.axialFloat;
       if (fl.worstMin < 0.1 - 1e-9 || fl.worstMax > 0.6 + 1e-9)
@@ -217,17 +256,21 @@ export function runDrc(m: ResolvedModel, sweep?: SweepResult | null): DrcResult 
     const c = jt.envelopeClearance;
     const gap = jt.index === 0 ? m.stand.gap : m.rings[jt.index - 1]?.gapToChild ?? d.layout.defaultRadialGap;
     const floor = proc.gapRange[0] / 2;
-    const limited = jt.type === "limited";
+    const limited = jt.type === "limited" || jt.type === "fixed";
     if (limited && c.nominal < gap - 0.01) {
       add({
         key: `ENV-01:limited:${jt.index}`,
         rule: "ENV-01",
         severity: "info",
-        message: `${jt.label}: the child reaches into the parent's opening (would hit at full spin); it relies on the ${jt.limits?.min ?? "?"}…${jt.limits?.max ?? "?"}° swing limits, which the sampled sweep checks.`,
+        message:
+          jt.type === "fixed"
+            ? `${jt.label}: the child reaches into the parent's opening (would hit at full spin); it is locked at ${f2(jt.initialAngle, 0)}°, which the sampled sweep checks.`
+            : `${jt.label}: the child reaches into the parent's opening (would hit at full spin); it relies on the ${jt.limits?.min ?? "?"}…${jt.limits?.max ?? "?"}° swing limits, which the sampled sweep checks.`,
         parts: [partJoint(jt.index)],
       });
     } else if (c.nominal < gap - 0.01 || c.nominal < floor) {
       const deficit = Math.max(gap, floor) - c.nominal;
+      const swing = jt.index > 0 && m.rings[jt.index]?.crescent && d.rings[jt.index]?.crescent.sizeToParent !== "auto" ? freeSwingRange(m, jt.index) : null;
       add({
         key: `ENV-01:${jt.index}`,
         rule: "ENV-01",
@@ -238,15 +281,13 @@ export function runDrc(m: ResolvedModel, sweep?: SweepResult | null): DrcResult 
         parts: [partJoint(jt.index)],
         focus: pivotWorld(m, jt, 1),
         fix:
-          jt.index > 0 && m.rings[jt.index]?.crescent && d.rings[jt.index]?.crescent.sizeToParent !== "auto"
+          swing && !swing.full && Math.floor(swing.max) > Math.ceil(swing.min)
             ? {
-                label: "Limit the swing to the collision-free range",
+                label: `Limit the swing to ${Math.ceil(swing.min)}…${Math.floor(swing.max)}° (collision-free)`,
                 apply: (x) => {
-                  const r = freeSwingRange(m, jt.index);
                   const spec = jointSpecRef(x, jt.index);
-                  if (!r) return;
-                  spec.type = r.full ? "revolute" : "limited";
-                  if (!r.full) spec.limits = { min: Math.ceil(r.min), max: Math.floor(r.max) };
+                  spec.type = "limited";
+                  spec.limits = { min: Math.ceil(swing.min), max: Math.floor(swing.max) };
                 },
               }
             : gap < floor && jt.index > 0
@@ -463,7 +504,8 @@ export function runDrc(m: ResolvedModel, sweep?: SweepResult | null): DrcResult 
 
     // FIT-02 pads + float
     if (!jt.padsFit || jt.faceGap <= 0) {
-      const need = jt.axialGapAtAxis - jt.faceGap + spec.axialFloat / 2;
+      const deficit = Math.max(0, spec.axialFloat / 2 - jt.faceGap);
+      const need = Math.ceil(((m.rings[j - 1]?.gapToChild ?? 0) + deficit + 0.1) * 10) / 10;
       add({
         key: `FIT-02:pads:${j}`,
         rule: "FIT-02",
@@ -474,12 +516,18 @@ export function runDrc(m: ResolvedModel, sweep?: SweepResult | null): DrcResult 
         parts: [partJoint(j)],
         focus: pivotWorld(m, jt, jt.pivotSignsKept[0]),
         fix:
-          j > 0 && j - 1 < d.rings.length
-            ? {
-                label: `Increase running gap to ${f2(need + 0.1, 1)} mm`,
-                apply: (x) => void (x.rings[j - 1].gapToChild = round1(need + 0.1)),
-              }
-            : undefined,
+          // a crescent sized against its parent ignores the running gap: shrink it instead
+          j < N && d.rings[j].shape === "crescent" && d.rings[j].crescent.sizeToParent !== "auto"
+            ? (() => {
+                const ratio = Math.floor(((m.rings[j].Ro - 1.2 * (deficit + 0.15)) / m.rings[j - 1].Ro) * 1000) / 1000;
+                return { label: `Shrink ${m.rings[j].name} to ${f2(ratio, 3)} x its parent`, apply: (x: GyroDesign) => void (x.rings[j].crescent.sizeToParent = ratio) };
+              })()
+            : j > 0 && j - 1 < d.rings.length
+              ? {
+                  label: `Increase running gap to ${f2(need, 1)} mm`,
+                  apply: (x) => void (x.rings[j - 1].gapToChild = need),
+                }
+              : undefined,
       });
     } else {
       const fl = jt.axialFloat;
@@ -495,17 +543,19 @@ export function runDrc(m: ResolvedModel, sweep?: SweepResult | null): DrcResult 
           limit: "0.10–0.60 mm",
           parts: [partJoint(j)],
           fix:
-            0.1 + wc < 0.6 - wc
-              ? { label: `Set axial float to ${f2(target)} mm`, apply: (x) => void (jointSpecRef(x, j).axialFloat = round2(target)) }
-              : undefined,
+            spec.thrust === "none"
+              ? { label: "Add thrust pads (boss faces) to set the end play", apply: (x) => void (jointSpecRef(x, j).thrust = "boss-face") }
+              : 0.1 + wc < 0.6 - wc
+                ? { label: `Set axial float to ${f2(target)} mm`, apply: (x) => void (jointSpecRef(x, j).axialFloat = round2(target)) }
+                : undefined,
         });
       }
     }
 
     // FIT-03
     if (!jt.pin.ok) {
-      const want = Math.round(Math.max(jt.pin.requiredMin, Math.min(jt.pin.requiredMax, jt.pin.ideal)));
-      const feasible = jt.pin.requiredMax >= jt.pin.requiredMin && want > 0;
+      const want = pinLengthToStock(jt.pin) ?? 0;
+      const feasible = want > 0;
       add({
         key: `FIT-03:${j}`,
         rule: "FIT-03",
@@ -590,10 +640,6 @@ export function runDrc(m: ResolvedModel, sweep?: SweepResult | null): DrcResult 
           severity: "error",
           message: msg,
           parts: [partJoint(j)],
-          fix:
-            j > 0 && d.rings[j - 1].arc.coverage < 360
-              ? { label: "Counterweight the C-ring", apply: (x) => void (x.rings[j].arc.balance = "counterweighted") }
-              : undefined,
         });
       else
         add({
@@ -745,7 +791,10 @@ export function runDrc(m: ResolvedModel, sweep?: SweepResult | null): DrcResult 
           measured: `${f2(delta, 3)} mm`,
           limit: `< ${f2(fl / 2, 3)} mm`,
           parts: [partRing(i)],
-          fix: { label: "Thicken wall by 1 mm", apply: (x) => void (x.rings[i].radialThickness = round1(r.t + 1)) },
+          fix: (() => {
+            const tNew = Math.ceil(r.t * Math.cbrt((delta / (fl / 2)) * 1.3) * 2) / 2;
+            return { label: `Thicken wall to ${f2(tNew, 1)} mm`, apply: (x: GyroDesign) => void (x.rings[i].radialThickness = tNew) };
+          })(),
         });
     }
     if (MATERIALS[spec.material].creepWarning && i === 0)
@@ -899,6 +948,14 @@ export function runDrc(m: ResolvedModel, sweep?: SweepResult | null): DrcResult 
 // ---------------------------------------------------------------- helpers
 
 const round1 = (x: number) => Math.round(x * 10) / 10;
+
+/** A whole-millimetre pin length inside the required range, nearest the ideal (null if none fits). */
+function pinLengthToStock(p: { requiredMin: number; requiredMax: number; ideal: number }): number | null {
+  const lo = Math.ceil(Math.max(1, p.requiredMin) - 1e-9);
+  const hi = Math.floor(p.requiredMax + 1e-9);
+  if (hi < lo) return null;
+  return Math.min(hi, Math.max(lo, Math.round(p.ideal)));
+}
 const round2 = (x: number) => Math.round(x * 100) / 100;
 
 function trimWindows(x: GyroDesign, i: number) {

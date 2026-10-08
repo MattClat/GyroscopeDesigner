@@ -4,7 +4,7 @@ import path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import opencascade from "replicad-opencascadejs";
 import { makeSphere, measureVolume, setOC } from "replicad";
-import { assemblySTEP, buildCad, placed } from "../src/cad/build";
+import { assemblySTEP, buildCad, isValidShape, placed } from "../src/cad/build";
 import { overallDimensions } from "../src/engine/dimensions";
 import { resolve } from "../src/engine/resolver";
 import { createDesign, MATERIALS } from "../src/model/defaults";
@@ -55,6 +55,16 @@ describe("CAD export", () => {
       expect(warnings, kind).toEqual([]);
     }
   }, 180000);
+
+  it("full flat-tube rings keep every pivot feature (regression: invalid solid after a cap counterbore)", () => {
+    const m = resolve(presetById("minimal-2")!.make());
+    for (const mode of ["compensated", "nominal"] as const) {
+      const warnings: string[] = [];
+      const parts = buildCad(m, { mode, pose: "rest", warn: (w) => warnings.push(w) });
+      expect(warnings, mode).toEqual([]);
+      for (const p of parts.filter((x) => !x.purchased)) expect(isValidShape(p.shape), p.name).toBe(true);
+    }
+  }, 120000);
 
   it("overall dimensions (Size tab) match the CAD assembly's bounding box", () => {
     const m = resolve(presetById("moon-axis")!.make());

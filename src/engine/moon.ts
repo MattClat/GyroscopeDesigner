@@ -251,10 +251,13 @@ export function solveMoon(inp: MoonInput): MoonOutput {
     const cy = mass.c[1];
     const cz = mass.c[2];
     const off = Math.hypot(cy, cz);
-    const restRad =
+    const free =
       off < 0.2 || spec.type === "fixed"
         ? spec.initialAngle * DEG
         : Math.atan2(-(rowZ[2] * cy - rowZ[1] * cz), -(rowZ[1] * cy + rowZ[2] * cz));
+    // a limited crescent rests against the nearer stop when gravity pulls it past one
+    const stop = spec.type === "limited" && spec.limits && spec.limits.min < spec.limits.max ? spec.limits : null;
+    const restRad = stop ? clampAngle(free, stop.min * DEG, stop.max * DEG) : free;
 
     const prof = analyzeProfile({ section: { kind: "rectangular", fillet: 0, channelWidth: 0.4, channelDepth: 1 }, Ro: R, t, w, overhangLimitDeg: proc.overhangLimit });
     const ring: ResolvedRing = {
@@ -329,4 +332,11 @@ export function solveMoon(inp: MoonInput): MoonOutput {
   let sweepRadius = 0;
   for (const { g, w: ww } of geoms) for (const [, y] of g.plan) sweepRadius = Math.max(sweepRadius, Math.hypot(y, ww / 2));
   return { moon: { crescents, clearance, sweepRadius }, ring0HW, standInner, armThickness, prov };
+}
+
+/** Clamp an angle into [lo, hi] (radians, lo < hi), taking it the short way round to the nearer stop. */
+function clampAngle(a: number, lo: number, hi: number): number {
+  const mid = (lo + hi) / 2;
+  const x = mid + Math.atan2(Math.sin(a - mid), Math.cos(a - mid));
+  return Math.min(hi, Math.max(lo, x));
 }
