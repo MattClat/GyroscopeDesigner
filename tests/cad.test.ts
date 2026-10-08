@@ -6,7 +6,7 @@ import opencascade from "replicad-opencascadejs";
 import { measureVolume, setOC } from "replicad";
 import { assemblySTEP, buildCad } from "../src/cad/build";
 import { resolve } from "../src/engine/resolver";
-import { MATERIALS } from "../src/model/defaults";
+import { createDesign, MATERIALS } from "../src/model/defaults";
 import { presetById } from "../src/model/presets";
 
 beforeAll(async () => {
@@ -36,4 +36,22 @@ describe("CAD export", () => {
     // two axle pins, ring A's two bushings, ring B's bushings, two stand arms x 2 stacked
     expect(parts.filter((p) => p.name.startsWith("PURCHASED_Bushing")).length).toBe(m.bom.find((l) => l.item.startsWith("PURCHASED_Bushing"))!.qty);
   }, 120000);
+
+  it("C-rings with rounded ends export as full solids for every profile (regression: tangent end caps)", () => {
+    for (const kind of ["spherical-band", "rectangular", "flat-tube"] as const) {
+      const d = createDesign(3);
+      d.rings.forEach((r) => (r.profile.kind = kind));
+      d.rings[1].arc.coverage = 250;
+      d.rings[1].arc.endStyle = "round";
+      const m = resolve(d);
+      const warnings: string[] = [];
+      const parts = buildCad(m, { mode: "compensated", pose: "rest", warn: (w) => warnings.push(w) });
+      const r = m.rings[1];
+      const v = measureVolume(parts.find((p) => p.name === r.name)!.shape);
+      const analytic = (r.mass.m / (MATERIALS[r.material as "PETG"].density * r.densityFactor)) * 1000;
+      expect(v / analytic).toBeGreaterThan(0.95);
+      expect(v / analytic).toBeLessThan(1.1);
+      expect(warnings, kind).toEqual([]);
+    }
+  }, 180000);
 });

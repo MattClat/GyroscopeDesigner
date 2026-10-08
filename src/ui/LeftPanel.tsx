@@ -505,9 +505,10 @@ function RingNode({ ring, i, model, upd, count }: { ring: RingSpec; i: number; m
                 options={[
                   { value: "round", label: "Rounded" },
                   { value: "square", label: "Square" },
-                  { value: "chamfer", label: "Chamfered" },
-                  { value: "taper", label: "Tapered" },
-                  { value: "finial", label: "Ball finial" },
+                  // older designs may carry chamfer/taper/finial; they build as square
+                  ...(ring.arc.endStyle !== "round" && ring.arc.endStyle !== "square"
+                    ? [{ value: ring.arc.endStyle, label: `${ring.arc.endStyle} (builds as square)` }]
+                    : []),
                 ]}
                 onChange={(v) => setR((x) => void (x.arc.endStyle = v))}
               />

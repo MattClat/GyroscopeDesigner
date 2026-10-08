@@ -79,11 +79,16 @@ export async function exportCad(kind: CadExportKind, mode: GeometryMode, pose: P
       "README.md": strToU8(readme(model, drc)),
       "design.json": strToU8(JSON.stringify(design, null, 2)),
     };
+    if (res.warnings.length) files["EXPORT_WARNINGS.txt"] = strToU8(res.warnings.join("\n") + "\n");
     for (const p of res.parts) {
       files[`parts/${safe(p.name)}.step`] = new Uint8Array(p.step);
       files[`print/${safe(p.name)}.stl`] = new Uint8Array(p.stl);
     }
     save(`${base}_package.zip`, zipSync(files, { level: 6 }) as Uint8Array<ArrayBuffer>, "application/zip");
   }
-  useStore.getState().notify(`CAD export ready (${(res.ms / 1000).toFixed(1)} s, ${mode === "compensated" ? "process-compensated" : "nominal"} holes).`);
+  if (res.warnings.length) {
+    useStore.getState().notify(`CAD export finished with ${res.warnings.length} warning${res.warnings.length > 1 ? "s" : ""}: ${res.warnings.join(" ")}`);
+    console.warn("CAD export warnings", res.warnings);
+  } else
+    useStore.getState().notify(`CAD export ready (${(res.ms / 1000).toFixed(1)} s, ${mode === "compensated" ? "process-compensated" : "nominal"} holes).`);
 }

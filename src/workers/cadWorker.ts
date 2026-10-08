@@ -22,6 +22,7 @@ export interface CadResponse {
     assembly: ArrayBuffer;
     parts: { name: string; step: ArrayBuffer; stl: ArrayBuffer }[];
     ms: number;
+    warnings: string[];
   };
 }
 
@@ -45,7 +46,8 @@ self.onmessage = async (e: MessageEvent<CadRequest>) => {
     post({ id, progress: "Loading the CAD kernel" });
     await init();
     const model = resolve(design);
-    const parts = buildCad(model, { mode, pose, log: (m) => post({ id, progress: m }) });
+    const warnings: string[] = [];
+    const parts = buildCad(model, { mode, pose, log: (m) => post({ id, progress: m }), warn: (w) => warnings.push(w) });
     post({ id, progress: "Writing the STEP assembly" });
     const assembly = await assemblySTEP(parts).arrayBuffer();
     const out: { name: string; step: ArrayBuffer; stl: ArrayBuffer }[] = [];
@@ -57,7 +59,7 @@ self.onmessage = async (e: MessageEvent<CadRequest>) => {
         out.push({ name: p.name, step, stl });
       }
     }
-    post({ id, done: { assembly, parts: out, ms: Date.now() - t0 } }, [assembly, ...out.flatMap((p) => [p.step, p.stl])]);
+    post({ id, done: { assembly, parts: out, ms: Date.now() - t0, warnings } }, [assembly, ...out.flatMap((p) => [p.step, p.stl])]);
   } catch (err) {
     post({ id, error: err instanceof Error ? err.message : String(err) });
   }

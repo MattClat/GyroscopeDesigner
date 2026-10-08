@@ -8,6 +8,7 @@ import {
   makeBaseBox,
   makeCylinder,
   makeSphere,
+  measureVolume,
   type Shape3D,
 } from "replicad";
 import { chainOf, bodyTransforms } from "../engine/kinematics";
@@ -68,23 +69,27 @@ function tubeSeg(dir: Vec3, s0: number, s1: number, ro: number, ri: number): Sha
   return o && i ? o.cut(i) : o;
 }
 
-/** Crush ribs inside a pocket: half-round ribs on the bore wall whose tips sit on the rib-tip circle. */
-function ribs(dir: Vec3, s0: number, s1: number, boreR: number, tipR: number, count: number): Shape3D[] {
+/**
+ * Crush ribs inside a pocket: half-round ribs on the bore wall whose tips sit on the rib-tip circle.
+ * Each rib comes with fallbacks turned a few degrees around the pocket, tried if its fuse fails.
+ */
+function ribs(dir: Vec3, s0: number, s1: number, boreR: number, tipR: number, count: number): Shape3D[][] {
   const h = boreR - tipR;
   if (h <= 0.01 || count <= 0 || s1 - s0 <= 0.1) return [];
   const t1 = perpendicular(dir);
   const t2 = cross(dir, t1);
-  const out: Shape3D[] = [];
+  const at = (th: number) => {
+    const off = add(scale(t1, boreR * Math.cos(th)), scale(t2, boreR * Math.sin(th)));
+    return makeCylinder(h, s1 - s0, p3(add(off, scale(dir, s0))), p3(dir));
+  };
+  const out: Shape3D[][] = [];
   for (let k = 0; k < count; k++) {
     const th = ((k + 0.5) * 2 * Math.PI) / count;
-    const off = add(scale(t1, boreR * Math.cos(th)), scale(t2, boreR * Math.sin(th)));
-    out.push(makeCylinder(h, s1 - s0, p3(add(off, scale(dir, s0))), p3(dir)));
+    out.push([th, th + 4 * DEG, th - 4 * DEG, th + 9 * DEG].map(at));
   }
   return out;
 }
 
-const fuseAll = (base: Shape3D, list: (Shape3D | null)[]) => list.reduce<Shape3D>((acc, s) => (s ? acc.fuse(s) : acc), base);
-const cutAll = (base: Shape3D, list: (Shape3D | null)[]) => list.reduce<Shape3D>((acc, s) => (s ? acc.cut(s) : acc), base);
 
 // ---------------------------------------------------------------- ring profiles with true arcs
 
@@ -157,20 +162,43 @@ function planDrawing(plan: [number, number][]) {
   return pen.close();
 }
 
+/** Volume of a shape, or 0 when OpenCascade can't evaluate it (a failed boolean). */
+export function safeVolume(s: Shape3D | null | undefined): number {
+  if (!s) return 0;
+  try {
+    const v = measureVolume(s);
+    return Number.isFinite(v) ? v : 0;
+  } catch {
+    return 0;
+  }
+}
+
 /** Ring body in its own frame: revolved profile (full or C arc, round ends, windows) or crescent prism. */
-export function ringBody(r: ResolvedRing, section: CrossSection, overhangDeg: number): Shape3D {
+export function ringBody(r: ResolvedRing, section: CrossSection, overhangDeg: number, warn?: (msg: string) => void): Shape3D {
   if (r.plan) return planDrawing(r.plan).sketchOnPlane("XY", r.zMin).extrude(r.zMax - r.zMin) as Shape3D;
   const prof = () => ringProfileDrawing(r, r.profileKind, section, overhangDeg).sketchOnPlane("XZ");
   let solid: Shape3D;
-  if (r.arc.full) solid = prof().revolve([0, 0, 1]) as Shape3D;
+  // A full revolve has a seam face edge at 0 deg, right where pivots sit (0/90/180/270); booleans
+  // on a seam are fragile, so turn the (symmetric) ring a few degrees to move the seam out of the way.
+  if (r.arc.full) solid = (prof().revolve([0, 0, 1]) as Shape3D).rotate(13.7, [0, 0, 0], [0, 0, 1]);
   else {
     const span = (r.arc.end - r.arc.start) / DEG;
     solid = (prof().revolve([0, 0, 1], { angle: span }) as Shape3D).rotate(r.arc.start / DEG, [0, 0, 0], [0, 0, 1]);
     if (r.arc.endStyle === "round") {
-      const full = prof().revolve([0, 0, 1]) as Shape3D;
-      for (const a of [r.arc.start, r.arc.end]) {
-        const cap = makeCylinder(r.t / 2, r.zMax - r.zMin + 2, [r.Rmid * Math.cos(a), r.Rmid * Math.sin(a), r.zMin - 1], [0, 0, 1]);
-        solid = solid.fuse(cap.intersect(full) as Shape3D);
+      // A cylinder of exactly half the wall would touch the inner and outer faces tangentially, which
+      // OpenCascade's booleans can't resolve. Make it a little larger and let the ring trim it.
+      const square = solid;
+      const squareVol = safeVolume(square);
+      try {
+        const full = prof().revolve([0, 0, 1]) as Shape3D;
+        for (const a of [r.arc.start, r.arc.end]) {
+          const cap = makeCylinder(r.t / 2 + 0.05, r.zMax - r.zMin + 2, [r.Rmid * Math.cos(a), r.Rmid * Math.sin(a), r.zMin - 1], [0, 0, 1]);
+          solid = solid.fuse(cap.intersect(full) as Shape3D);
+        }
+        if (safeVolume(solid) < squareVol - 1e-6) throw new Error("round ends lost material");
+      } catch {
+        solid = square;
+        warn?.(`${r.name}: rounded ends could not be built, exported with square ends.`);
       }
     }
   }
@@ -213,6 +241,8 @@ export interface BuildOptions {
   mode: GeometryMode;
   pose: PoseMode;
   log?: (msg: string) => void;
+  /** problems worth telling the user (a feature dropped to keep a part valid) */
+  warn?: (msg: string) => void;
 }
 
 interface PartAcc {
@@ -222,12 +252,75 @@ interface PartAcc {
   base: Shape3D;
   fuse: (Shape3D | null)[];
   cut: (Shape3D | null)[];
-  after: Shape3D[];
+  /** crush rib sets, one per pocket; each rib has alternative placements */
+  after: Shape3D[][][];
   R: Mat3;
+}
+
+/**
+ * Apply a part's features one boolean at a time, checking the solid after each step. A step that throws
+ * or leaves an invalid solid is skipped and reported, so a part is never silently lost.
+ */
+function finishPart(p: PartAcc, warn: (msg: string) => void): Shape3D {
+  let s = p.base;
+  let vol = safeVolume(s);
+  if (vol <= 0) {
+    warn(`${p.name}: the base solid could not be built.`);
+    return s;
+  }
+  const failed: string[] = [];
+  const step = (tool: Shape3D | null | Shape3D[], op: "fuse" | "cut", what: string) => {
+    if (!tool) return;
+    if (Array.isArray(tool)) {
+      // alternatives: keep the first that applies cleanly
+      const before = failed.length;
+      for (const t of tool) {
+        step(t, op, what);
+        if (failed.length === before) return;
+        failed.length = before;
+      }
+      failed.push(`${what} (no placement applied cleanly)`);
+      return;
+    }
+    try {
+      const next = op === "fuse" ? s.fuse(tool) : s.cut(tool);
+      const v = safeVolume(next);
+      // a fuse never removes material, a cut never adds it; anything else is a failed boolean
+      // (with a tolerance for volume round-off: crush ribs add only a fraction of a mm3)
+      const tol = Math.max(0.5, vol * 1e-4);
+      const ok = v > 0 && (op === "fuse" ? v >= vol - tol : v <= vol + tol && v > vol * 0.3);
+      if (!ok) throw new Error(`volume ${vol.toFixed(0)} -> ${v.toFixed(0)}`);
+      s = next;
+      vol = v;
+    } catch (e) {
+      failed.push(`${what} (${e instanceof Error ? e.message : "boolean failed"})`);
+    }
+  };
+  p.fuse.forEach((t, i) => step(t, "fuse", `pad/boss ${i + 1}`));
+  p.cut.forEach((t, i) => step(t, "cut", `hole/pocket ${i + 1}`));
+  p.after.forEach((set, i) => {
+    // all ribs of a pocket as one tool first; if that fails, rib by rib with alternative placements
+    const before = failed.length;
+    let group: Shape3D | null = null;
+    try {
+      group = set.slice(1).reduce<Shape3D>((acc, alts) => acc.fuse(alts[0]), set[0][0]);
+    } catch {
+      group = null;
+    }
+    if (group) {
+      step(group, "fuse", `crush ribs of pocket ${i + 1}`);
+      if (failed.length === before) return;
+      failed.length = before;
+    }
+    set.forEach((alts, k) => step(alts, "fuse", `crush rib ${k + 1} of pocket ${i + 1}`));
+  });
+  if (failed.length) warn(`${p.name}: ${failed.length} feature${failed.length > 1 ? "s" : ""} could not be applied and were left out: ${failed.join("; ")}.`);
+  return s;
 }
 
 export function buildCad(m: ResolvedModel, opts: BuildOptions): CadPart[] {
   const log = opts.log ?? (() => undefined);
+  const warn = opts.warn ?? (() => undefined);
   const d = m.design;
   const N = m.rings.length;
   const comp = opts.mode === "compensated" ? d.process.holeCompXY : 0;
@@ -258,7 +351,7 @@ export function buildCad(m: ResolvedModel, opts: BuildOptions): CadPart[] {
       key: `ring:${i}`,
       name: r.name,
       color: r.color,
-      base: ringBody(r, sectionOf(i), d.process.overhangLimit),
+      base: ringBody(r, sectionOf(i), d.process.overhangLimit, warn),
       fuse: [],
       cut: [],
       after: [],
@@ -267,7 +360,7 @@ export function buildCad(m: ResolvedModel, opts: BuildOptions): CadPart[] {
   });
   crescents.forEach((c, ci) => {
     log(`Building ${c.name}`);
-    parts.set(c.id, { key: c.id, name: c.name, color: c.ring.color, base: ringBody(c.ring, sectionOf(0), d.process.overhangLimit), fuse: [], cut: [], after: [], R: satR[ci] });
+    parts.set(c.id, { key: c.id, name: c.name, color: c.ring.color, base: ringBody(c.ring, sectionOf(0), d.process.overhangLimit, warn), fuse: [], cut: [], after: [], R: satR[ci] });
   });
   // platform (built in its own up-frame, then turned into its body's frame)
   const pl = m.platform;
@@ -316,7 +409,9 @@ export function buildCad(m: ResolvedModel, opts: BuildOptions): CadPart[] {
   const partFor = (key: string) => parts.get(key)!;
   const pocketCut = (p: PartAcc, dir: Vec3, s0: number, s1: number, mouth: number) => {
     p.cut.push(cylSeg(dir, s0, mouth, pocketR));
-    p.after.push(...ribs(dir, s0, s1 - 0.4, boreR, tipR, ribCount));
+    // ribs start just inside the floor: a rib end coplanar with the floor makes a fragile fuse
+    const set = ribs(dir, s0 - 0.05, s1 - 0.4, boreR, tipR, ribCount);
+    if (set.length) p.after.push(set);
   };
 
   const pivotFeatures = (pv: PivotHardware, parentKey: string, childKey: string, dirP: Vec3, cfg: string, parentHeld: boolean) => {
@@ -406,10 +501,7 @@ export function buildCad(m: ResolvedModel, opts: BuildOptions): CadPart[] {
   const out: CadPart[] = [];
   for (const p of parts.values()) {
     log(`Cutting pockets and holes: ${p.name}`);
-    let s = fuseAll(p.base, p.fuse);
-    s = cutAll(s, p.cut);
-    s = fuseAll(s, p.after);
-    out.push({ key: p.key, name: p.name, color: p.color, shape: s, R: p.R, t: [0, 0, H], purchased: false, qty: 1 });
+    out.push({ key: p.key, name: p.name, color: p.color, shape: finishPart(p, warn), R: p.R, t: [0, 0, H], purchased: false, qty: 1 });
   }
   const ownerR = (key: string) => parts.get(key)?.R ?? ID;
   hardware.forEach((h, i) =>
