@@ -1,0 +1,222 @@
+// Center platform: ball seat, ballast pocket, spokes / stem / own-joint arms.
+import { MATERIALS } from "../model/defaults";
+import type { BallastSpec, PlatformSpec, ProcessProfile } from "../model/schema";
+import { combineMass, cylinderMass, fdmDensityFactor, sphereShellMass, transformMass } from "./mass";
+import type { ArcResolved, MassProps, PlatformResolved } from "./types";
+import type { Vec3 } from "./vec";
+import { add, cross, DEG, dot, EX, EY, EZ, fromCols, len, norm, perpendicular, scale, sub, wrapPi } from "./vec";
+
+export interface PlatformInput {
+  spec: PlatformSpec;
+  ballast: BallastSpec;
+  process: ProcessProfile;
+  ballastMass: number;
+  /** "up" of the platform in its body frame */
+  up: Vec3;
+  body: number;
+  /** innermost ring, to attach spokes; null for an own-joint platform */
+  ring: { innerAtAxis: number; Rmid: number; arc: ArcResolved; avoidAngles: number[]; bossR: number } | null;
+  /** own-joint platform: radial stations of the pivot boss along +/-X */
+  arm: { outer: number; inner: number; bossR: number } | null;
+}
+
+const BALLAST_MAX = 60; // g
+
+export function hasMaterialAt(arc: ArcResolved, alpha: number, margin: number) {
+  if (arc.full) return true;
+  const gapHalf = ((360 - arc.coverage) / 2) * DEG;
+  const d = Math.abs(wrapPi(alpha - arc.openingCenter));
+  return d >= gapHalf + margin;
+}
+
+export function resolvePlatform(inp: PlatformInput): PlatformResolved {
+  const { spec, process } = inp;
+  const mat = MATERIALS[spec.material];
+  const dens =
+    mat.density * (process.infill.shell > 0 ? fdmDensityFactor(3, 8, process.infill.shell, process.infill.fraction) : 1);
+  const u = norm(inp.up);
+  const e1 = Math.abs(dot(u, EX)) < 0.9 ? norm(sub(EX, scale(u, dot(EX, u)))) : perpendicular(u);
+  const e2 = cross(u, e1);
+  const toBody = (x: number, y: number, z: number): Vec3 => add(add(scale(e1, x), scale(e2, y)), scale(u, z));
+
+  const Rn = spec.ballDiameter / 2;
+  const Rmax = spec.ballMaxDiameter / 2;
+  const Rd = Rmax + spec.ballClearance / 2;
+  const beta = spec.seatContactAngle * DEG;
+  const a = Rn * Math.sin(beta);
+  const zb = spec.placement === "ball-centered" ? 0 : Rn * Math.cos(beta);
+  const zc = zb - Rn * Math.cos(beta);
+  const retentionAngle = Math.asin(Math.min(1, a / Rmax)) / DEG;
+
+  let seat: PlatformResolved["seat"];
+  let plate: PlatformResolved["plate"];
+  const prongs: PlatformResolved["prongs"] = [];
+  const pr = 1.3;
+  if (spec.seat === "ring") {
+    seat = { innerR: Math.max(1, a - 0.8), outerR: a + 2.5, z0: zc - 2.4, z1: zc + 0.6 };
+    plate = { r: a + 2.5, z1: seat.z0, z0: seat.z0 - 2 };
+  } else if (spec.seat === "cup") {
+    seat = { innerR: 0, outerR: a + 1.6, z0: zb - Rd - 1.6, z1: zc + 0.6 };
+    plate = { r: Math.max(8, a * 0.6), z1: seat.z0 + 0.4, z0: seat.z0 - 1.6 };
+  } else {
+    seat = { innerR: 0, outerR: 6, z0: zb - Rd - 3, z1: zb - Rd - 0.6 };
+    plate = { r: a + 2, z1: seat.z0, z0: seat.z0 - 2 };
+    const n = spec.seat === "caged" ? 4 : 3;
+    const tipAngle = spec.seat === "caged" ? 100 * DEG : beta;
+    const rr = Rd + pr;
+    for (let i = 0; i < n; i++) {
+      const th = (i * 2 * Math.PI) / n + Math.PI / 6;
+      const dir = (r: number, z: number) => toBody(r * Math.cos(th), r * Math.sin(th), z);
+      const base = dir(plate.r - pr, plate.z1);
+      const tip = dir(rr * Math.sin(tipAngle), zb - rr * Math.cos(tipAngle));
+      if (spec.seat === "caged") {
+        const mid = dir(rr, zb - rr * 0.35);
+        prongs.push({ from: base, to: mid, r: pr }, { from: mid, to: tip, r: pr });
+      } else prongs.push({ from: base, to: tip, r: pr });
+    }
+  }
+
+  // ---- ballast pocket
+  let pocket: PlatformResolved["pocket"] = null;
+  let ballastMass = 0;
+  let ballastZ = plate.z0;
+  let volume = 0;
+  let ballastNote = "Ballast disabled.";
+  const autoMass = spec.ballast.mass === "auto";
+  if (spec.ballast.enabled) {
+    ballastMass = autoMass ? Math.min(BALLAST_MAX, Math.max(0, inp.ballastMass)) : (spec.ballast.mass as number);
+    const kind = inp.ballast.kind;
+    const density =
+      kind === "dense-infill" ? mat.density * (1 - process.infill.fraction) : inp.ballast.density * inp.ballast.packing;
+    volume = (ballastMass / Math.max(density, 0.05)) * 1000; // mm^3
+    const rp = Math.max(4, Math.min(plate.r - 1.2, 10));
+    const h = Math.max(1, volume / (Math.PI * rp * rp));
+    const wall = 1.2;
+    let z1 = plate.z0;
+    if (spec.ballast.offsetBelowCenter !== "auto") {
+      const want = -(spec.ballast.offsetBelowCenter as number) + h / 2;
+      z1 = Math.min(plate.z0, want);
+    }
+    const z0 = z1 - h - 1.0;
+    pocket = { r: rp, z0, z1, wall };
+    ballastZ = z1 - h / 2;
+    ballastNote = autoMass
+      ? `Auto ballast ${ballastMass.toFixed(1)} g sized for a ${spec.ballast.targetPeriod.toFixed(2)} s platform period.`
+      : `Ballast ${ballastMass.toFixed(1)} g (fixed).`;
+  }
+
+  // ---- spokes / stem
+  const spokes: PlatformResolved["spokes"] = [];
+  const arms: PlatformResolved["arms"] = [];
+  if (inp.ring && spec.mount !== "joint") {
+    const ring = inp.ring;
+    const Ri = ring.innerAtAxis + 0.6;
+    const margin = (spec.spokeWidth / 2 + 1) / Math.max(ring.Rmid, 1);
+    const avoid = (al: number) =>
+      ring.avoidAngles.every((p) => Math.abs(wrapPi(al - p)) > (ring.bossR + 6) / Math.max(Ri, 1));
+    const ringPlaneParallel = Math.abs(dot(u, EZ)) > 0.9;
+    let candidates: number[];
+    const wantStem = spec.mount === "stem";
+    if (ringPlaneParallel) {
+      const n = wantStem ? 1 : Math.max(2, Math.min(4, spec.spokeCount));
+      candidates = Array.from({ length: n }, (_, i) => Math.PI / 2 + (i * 2 * Math.PI) / n);
+      if (!ring.arc.full) {
+        // put spokes on the arc: spread over the solid span
+        const span = ring.arc.end - ring.arc.start;
+        candidates = Array.from({ length: n }, (_, i) => ring.arc.start + (span * (i + 0.5)) / n);
+      }
+    } else {
+      const down = Math.atan2(-dot(u, EY), -dot(u, EX));
+      candidates = wantStem ? [down] : [down - 35 * DEG, down + 35 * DEG];
+    }
+    let ok = candidates.filter((al) => hasMaterialAt(ring.arc, al, margin));
+    ok = ok.map((al) => (avoid(al) ? al : al + 25 * DEG));
+    const stem = wantStem || ok.length < 2;
+    if (stem && ok.length === 0) ok = [candidates[0]];
+    const use = stem ? [ok[0]] : ok;
+    const sr = stem ? Math.max(2.5, spec.spokeWidth / 2 + 1) : spec.spokeWidth / 2;
+    for (const al of use) {
+      const P: Vec3 = [Ri * Math.cos(al), Ri * Math.sin(al), 0];
+      const horiz = sub(P, scale(u, dot(P, u)));
+      const dir = len(horiz) > 1e-6 ? norm(horiz) : e1;
+      const S = add(scale(dir, Math.max(plate.r - 1, 2)), scale(u, plate.z1 - 1));
+      spokes.push({ from: S, to: P, r: sr });
+    }
+  }
+  if (inp.arm) {
+    for (const s of [1, -1]) {
+      const bossC: Vec3 = [s * (inp.arm.inner + inp.arm.outer) / 2, 0, 0];
+      const horiz = sub(bossC, scale(u, dot(bossC, u)));
+      const dir = len(horiz) > 1e-6 ? norm(horiz) : e1;
+      const S = add(scale(dir, Math.max(plate.r - 1, 2)), scale(u, plate.z1 - 1));
+      arms.push({ from: S, to: [s * inp.arm.inner, 0, 0], r: Math.max(2, spec.spokeWidth / 2 + 0.5) });
+    }
+  }
+
+  // ---- envelope (the ball can be the largest size; spokes / arms belong to the parent ring's space)
+  const pts: number[] = [
+    Math.abs(zb) + Rd,
+    Math.hypot(seat.outerR, seat.z0),
+    Math.hypot(seat.outerR, seat.z1),
+    Math.hypot(plate.r, plate.z0),
+  ];
+  if (pocket) pts.push(Math.hypot(pocket.r + pocket.wall, pocket.z0));
+  for (const p of prongs) pts.push(len(p.to) + p.r, len(p.from) + p.r);
+  const envelope = Math.max(...pts);
+
+  // ---- mass (platform frame -> body frame)
+  const R = fromCols(e1, e2, u);
+  const part = (m: number, r: number, h: number, zMid: number, ri = 0) =>
+    transformMass(cylinderMass(m, r, h, ri), R, scale(u, zMid));
+  const vol = (r: number, h: number, ri = 0) => (Math.PI * (r * r - ri * ri) * h) / 1000; // cm^3
+  const items: MassProps[] = [];
+  const seatH = seat.z1 - seat.z0;
+  if (spec.seat === "cup") {
+    const shellVol = (2 * Math.PI * Rd * Rd * (1 - Math.cos(beta)) * 1.6) / 1000;
+    items.push(part(shellVol * dens, seat.outerR, seatH, (seat.z0 + seat.z1) / 2, seat.outerR * 0.6));
+  } else items.push(part(vol(seat.outerR, seatH, seat.innerR) * dens, seat.outerR, seatH, (seat.z0 + seat.z1) / 2, seat.innerR));
+  items.push(part(vol(plate.r, plate.z1 - plate.z0) * dens, plate.r, plate.z1 - plate.z0, (plate.z0 + plate.z1) / 2));
+  if (pocket) {
+    const h = pocket.z1 - pocket.z0;
+    items.push(part(vol(pocket.r + pocket.wall, h, pocket.r) * dens, pocket.r + pocket.wall, h, (pocket.z0 + pocket.z1) / 2, pocket.r));
+    items.push(part(vol(pocket.r + pocket.wall, 1.0) * dens, pocket.r + pocket.wall, 1.0, pocket.z0 + 0.5));
+    if (ballastMass > 0) items.push(part(ballastMass, pocket.r, Math.max(1, h - 1), ballastZ));
+  }
+  const rod = (from: Vec3, to: Vec3, r: number) => {
+    const L = len(sub(to, from));
+    const m = (Math.PI * r * r * L * dens) / 1000;
+    return { m, c: scale(add(from, to), 0.5), I: [0, 0, 0, 0, 0, 0, 0, 0, 0] } as MassProps;
+  };
+  for (const p of [...prongs, ...spokes, ...arms]) items.push(rod(p.from, p.to, p.r));
+  const mass = combineMass(items);
+  const ballMass = transformMass(sphereShellMass(spec.ballMass, Rn), R, scale(u, zb));
+
+  return {
+    ballRadius: Rn,
+    ballDesignRadius: Rd,
+    ballCenter: zb,
+    contactRadius: a,
+    contactHeight: zc,
+    retentionAngle,
+    up: u,
+    e1,
+    e2,
+    body: inp.body,
+    seat,
+    plate,
+    pocket,
+    prongs,
+    spokes,
+    arms,
+    ballast: {
+      mass: ballastMass,
+      offsetBelowCenter: -ballastZ,
+      volume,
+      auto: autoMass,
+      note: ballastNote,
+    },
+    envelope,
+    mass,
+    ballMass,
+  };
+}

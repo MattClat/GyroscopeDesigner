@@ -1,0 +1,393 @@
+// ENV-02 sampled sweep: every joint stepped through its range (5° steps for single joints, quasi-random
+// combined poses for multi-joint relative motion), surface samples of one body tested against the
+// signed distance field of another. Radius culling keeps it fast enough to run in a worker on demand.
+import { bodyTransforms } from "./kinematics";
+import { polygonSdf } from "./profiles";
+import type { ResolvedModel, StandPrimitive } from "./types";
+import type { Mat3, Vec3, Xform } from "./vec";
+import { add, applyX, composeX, DEG, dot, invertX, len, mulMV, norm, scale, sub, transpose, wrapPi } from "./vec";
+
+type Sdf = (p: Vec3) => number;
+
+interface CylFeature {
+  a: Vec3; // start point (local)
+  b: Vec3; // end point
+  r: number;
+}
+
+export interface CollisionBody {
+  id: string;
+  name: string;
+  /** index in the joint chain (-1 = stand) */
+  body: number;
+  points: Vec3[];
+  sdf: Sdf;
+  rMin: number;
+  rMax: number;
+}
+
+export interface Collision {
+  a: string;
+  b: string;
+  aName: string;
+  bName: string;
+  depth: number;
+  angles: number[];
+  point: Vec3;
+}
+
+export interface SweepResult {
+  collisions: Collision[];
+  poses: number;
+  checks: number;
+  ms: number;
+}
+
+const TOL = 0.02; // mm penetration tolerated (sampling noise)
+
+function capsuleSdf(p: Vec3, f: CylFeature) {
+  const ab = sub(f.b, f.a);
+  const ap = sub(p, f.a);
+  const t = Math.max(0, Math.min(1, dot(ap, ab) / Math.max(dot(ab, ab), 1e-9)));
+  return len(sub(ap, scale(ab, t))) - f.r;
+}
+
+/** Flat-ended cylinder from a to b. */
+function cylSdf(p: Vec3, f: CylFeature) {
+  const ab = sub(f.b, f.a);
+  const L = len(ab);
+  const u = scale(ab, 1 / Math.max(L, 1e-9));
+  const ap = sub(p, f.a);
+  const h = dot(ap, u);
+  const radial = len(sub(ap, scale(u, h)));
+  const dx = radial - f.r;
+  const dy = Math.max(-h, h - L);
+  const outside = Math.hypot(Math.max(dx, 0), Math.max(dy, 0));
+  return outside + Math.min(Math.max(dx, dy), 0);
+}
+
+function cylPoints(f: CylFeature, step: number, out: Vec3[]) {
+  const ab = sub(f.b, f.a);
+  const L = len(ab);
+  const u = norm(ab);
+  const t1 = norm(Math.abs(u[2]) < 0.9 ? [u[1], -u[0], 0] : [0, u[2], -u[1]]);
+  const t2: Vec3 = [u[1] * t1[2] - u[2] * t1[1], u[2] * t1[0] - u[0] * t1[2], u[0] * t1[1] - u[1] * t1[0]];
+  const nA = Math.max(8, Math.ceil((2 * Math.PI * f.r) / step));
+  const nL = Math.max(1, Math.ceil(L / step));
+  for (let i = 0; i <= nL; i++)
+    for (let k = 0; k < nA; k++) {
+      const th = (k / nA) * 2 * Math.PI;
+      out.push(add(add(f.a, scale(u, (L * i) / nL)), add(scale(t1, f.r * Math.cos(th)), scale(t2, f.r * Math.sin(th)))));
+    }
+  // end discs
+  for (const c of [f.a, f.b])
+    for (let rr = step; rr < f.r; rr += step)
+      for (let k = 0; k < nA; k++) {
+        const th = (k / nA) * 2 * Math.PI;
+        out.push(add(c, add(scale(t1, rr * Math.cos(th)), scale(t2, rr * Math.sin(th)))));
+      }
+}
+
+/** Build collision bodies (in their own frames) from the resolved model. */
+export function buildCollisionBodies(m: ResolvedModel, step = 1.2): CollisionBody[] {
+  const bodies: CollisionBody[] = [];
+  const J = m.joints.length;
+  const N = m.rings.length;
+  // features owned by each body (pads, hubs, caps, collars, pin ends sticking out), in body frames
+  const feats: CylFeature[][] = Array.from({ length: J }, () => []);
+  const standFeats: CylFeature[] = [];
+  for (const jt of m.joints) {
+    for (const pv of jt.pivots) {
+      const dp = pv.dirParent;
+      const dc = pv.dirChild;
+      const P = (s: number) => scale(dp, s);
+      const C = (s: number) => scale(dc, s);
+      const parentList = jt.parent >= 0 ? feats[jt.parent] : standFeats;
+      if (pv.parentPadH > 0) parentList.push({ a: P(pv.parentPadFace), b: P(pv.parentInner + 0.3), r: pv.parentPadR });
+      if (pv.childPadH > 0) feats[jt.child].push({ a: C(pv.childOuter - 0.3), b: C(pv.childPadFace), r: pv.childPadR });
+      if (pv.hub) parentList.push({ a: P(pv.hub.from - 0.2), b: P(pv.hub.to), r: pv.hub.radius });
+      if (pv.collar) feats[jt.child].push({ a: C(pv.collar.from), b: C(pv.collar.to), r: pv.collar.od / 2 });
+      const outside = Math.max(pv.parentOuter, pv.hub?.to ?? 0) + 0.05;
+      if ((jt.config === "pin-in-child" || jt.config === "cantilever") && pv.pin.to > outside)
+        feats[jt.child].push({ a: C(outside), b: C(pv.pin.to), r: m.hw.d / 2 });
+      if (jt.child >= m.rings.length)
+        feats[jt.child].push({ a: C(pv.childInner), b: C(pv.childOuter), r: m.hw.bossR });
+    }
+  }
+  // rings
+  for (let i = 0; i < N; i++) {
+    const r = m.rings[i];
+    const arc = r.arc;
+    const f = feats[i];
+    const inArc = (th: number) => {
+      if (arc.full) return true;
+      const gapHalf = ((360 - arc.coverage) / 2) * DEG;
+      return Math.abs(wrapPi(th - arc.openingCenter)) >= gapHalf;
+    };
+    const inWindow = (th: number, z: number) =>
+      r.windows.some((w) => Math.abs(wrapPi(th - w.center)) < w.halfAngle && z > w.zMin && z < w.zMax);
+    const profLo = r.innerClearance - 0.5;
+    const profHi = r.profileEnvelope + 0.5;
+    const bounded = f.map((c) => ({ c, mid: scale(add(c.a, c.b), 0.5), R: len(sub(c.b, c.a)) / 2 + c.r + 0.5 }));
+    const sdf: Sdf = (p) => {
+      let d = Infinity;
+      const rr = len(p);
+      if (rr >= profLo && rr <= profHi) {
+        const th = Math.atan2(p[1], p[0]);
+        if (inArc(th) && !inWindow(th, p[2])) d = polygonSdf(r.poly, Math.hypot(p[0], p[1]), p[2]);
+      }
+      for (const b of bounded) if (len(sub(p, b.mid)) <= b.R) d = Math.min(d, cylSdf(p, b.c));
+      return d;
+    };
+    const pts: Vec3[] = [];
+    // profile edge samples x angle samples
+    const prof: [number, number][] = [];
+    for (let e = 0; e < r.poly.length; e++) {
+      const a = r.poly[e];
+      const b = r.poly[(e + 1) % r.poly.length];
+      const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const n = Math.max(1, Math.ceil(L / step));
+      for (let q = 0; q < n; q++) prof.push([a[0] + ((b[0] - a[0]) * q) / n, a[1] + ((b[1] - a[1]) * q) / n]);
+    }
+    const dth = Math.min(2 * DEG, step / r.Ro);
+    for (let th = arc.start; th < arc.end - 1e-9; th += dth) {
+      const c = Math.cos(th);
+      const s = Math.sin(th);
+      for (const [rr, z] of prof) if (!inWindow(th, z)) pts.push([rr * c, rr * s, z]);
+    }
+    for (const c of f) cylPoints(c, step, pts);
+    let rMin = r.innerClearance;
+    let rMax = r.envelope;
+    for (const c of f) {
+      rMin = Math.min(rMin, len(c.a) - c.r, len(c.b) - c.r);
+      rMax = Math.max(rMax, len(c.a) + c.r, len(c.b) + c.r);
+    }
+    bodies.push({ id: `ring:${m.design.rings[i].id}`, name: r.name, body: i, points: pts, sdf, rMin: Math.max(0, rMin), rMax });
+  }
+  // platform
+  const pl = m.platform;
+  const u = pl.up;
+  const at = (z: number) => scale(u, z);
+  const platFeats: CylFeature[] = [
+    { a: at(pl.seat.z0), b: at(pl.seat.z1), r: pl.seat.outerR },
+    { a: at(pl.plate.z0), b: at(pl.plate.z1), r: pl.plate.r },
+  ];
+  if (pl.pocket) platFeats.push({ a: at(pl.pocket.z0), b: at(pl.pocket.z1), r: pl.pocket.r + pl.pocket.wall });
+  const caps: CylFeature[] = [...pl.prongs, ...pl.arms].map((p) => ({ a: p.from, b: p.to, r: p.r }));
+  const ballC = at(pl.ballCenter);
+  const platSdf: Sdf = (p) => {
+    let d = len(sub(p, ballC)) - pl.ballDesignRadius;
+    for (const c of platFeats) d = Math.min(d, cylSdf(p, c));
+    for (const c of caps) d = Math.min(d, capsuleSdf(p, c));
+    return d;
+  };
+  const platPts: Vec3[] = [];
+  for (const c of platFeats) cylPoints(c, step * 1.5, platPts);
+  for (const c of caps) cylPoints(c, step * 1.5, platPts);
+  const nb = 24;
+  for (let a = 0; a < nb; a++)
+    for (let b = 1; b < nb; b++) {
+      const th = (a / nb) * 2 * Math.PI;
+      const ph = (b / nb) * Math.PI;
+      platPts.push(add(ballC, scale([Math.sin(ph) * Math.cos(th), Math.sin(ph) * Math.sin(th), Math.cos(ph)], pl.ballDesignRadius)));
+    }
+  const platformOwn = m.design.platform.mount === "joint";
+  if (platformOwn) {
+    // own-joint platform: pivot bosses on the arms
+    for (const c of feats[N] ?? []) platFeats.push(c);
+    bodies.push({ id: "platform", name: "Platform", body: N, points: platPts, sdf: platSdf, rMin: 0, rMax: pl.envelope + 30 });
+  } else {
+    // platform rides with the innermost ring: merge into that body
+    const inner = bodies[N - 1];
+    const ringSdf = inner.sdf;
+    const ringMin = inner.rMin;
+    const platMax = pl.envelope + 2;
+    const spokeMax = Math.max(0, ...pl.spokes.map((s) => Math.max(len(s.from), len(s.to)) + s.r));
+    inner.sdf = (p) => {
+      const r = len(p);
+      let d = r >= ringMin - 0.5 ? ringSdf(p) : Infinity;
+      if (r <= platMax) d = Math.min(d, platSdf(p));
+      if (r <= spokeMax + 0.5) for (const s of pl.spokes) d = Math.min(d, capsuleSdf(p, { a: s.from, b: s.to, r: s.r }));
+      return d;
+    };
+    for (const s of pl.spokes) cylPoints({ a: s.from, b: s.to, r: s.r }, step * 1.5, platPts);
+    inner.points = inner.points.concat(platPts);
+    inner.rMin = 0;
+  }
+  // stand (fixed, world frame relative to gyro center)
+  const prims = m.stand.primitives;
+  const standBounded = standFeats.map((c) => ({ c, mid: scale(add(c.a, c.b), 0.5), R: len(sub(c.b, c.a)) / 2 + c.r + 0.5 }));
+  const standSdf: Sdf = (p) => {
+    let d = Infinity;
+    for (const pr of prims) d = Math.min(d, primSdf(pr, p, m.stand.armWidth));
+    for (const b of standBounded) if (len(sub(p, b.mid)) <= b.R) d = Math.min(d, cylSdf(p, b.c));
+    return d;
+  };
+  // nearest stand material to the center (SDF at the origin), for radius culling
+  const standRMin = Math.max(0, standSdf([0, 0, 0]));
+  bodies.push({ id: "stand", name: "Stand", body: -1, points: [], sdf: standSdf, rMin: standRMin, rMax: Infinity });
+  return bodies;
+}
+
+function primSdf(pr: StandPrimitive, pw: Vec3, armWidth: number): number {
+  const Rt: Mat3 = transpose(pr.R);
+  const p = mulMV(Rt, sub(pw, pr.center));
+  if (pr.kind === "box") {
+    const q = [Math.abs(p[0]) - pr.size[0] / 2, Math.abs(p[1]) - pr.size[1] / 2, Math.abs(p[2]) - pr.size[2] / 2];
+    const o = Math.hypot(Math.max(q[0], 0), Math.max(q[1], 0), Math.max(q[2], 0));
+    return o + Math.min(Math.max(q[0], q[1], q[2]), 0);
+  }
+  if (pr.kind === "cylinder") {
+    const dx = Math.hypot(p[0], p[1]) - pr.size[0];
+    const dy = Math.abs(p[2]) - pr.size[1] / 2;
+    return Math.hypot(Math.max(dx, 0), Math.max(dy, 0)) + Math.min(Math.max(dx, dy), 0);
+  }
+  if (pr.kind === "torus-arc") {
+    const [Rm, tube, ang] = pr.size;
+    let th = Math.atan2(p[1], p[0]);
+    if (th < 0) th += 2 * Math.PI;
+    const half = pr.name.includes("eye") ? tube / 2 : armWidth / 2;
+    if (ang < 2 * Math.PI - 1e-6 && th > ang) {
+      // nearest end cap
+      const e1: Vec3 = [Rm, 0, 0];
+      const e2: Vec3 = [Rm * Math.cos(ang), Rm * Math.sin(ang), 0];
+      return Math.min(len(sub(p, e1)), len(sub(p, e2))) - tube / 2;
+    }
+    const dx = Math.abs(Math.hypot(p[0], p[1]) - Rm) - tube / 2;
+    const dz = Math.abs(p[2]) - half;
+    return Math.hypot(Math.max(dx, 0), Math.max(dz, 0)) + Math.min(Math.max(dx, dz), 0);
+  }
+  return Infinity;
+}
+
+// Halton sequence for quasi-random combined poses
+function halton(i: number, base: number) {
+  let f = 1;
+  let r = 0;
+  let n = i;
+  while (n > 0) {
+    f /= base;
+    r += f * (n % base);
+    n = Math.floor(n / base);
+  }
+  return r;
+}
+const PRIMES = [2, 3, 5, 7, 11, 13, 17];
+
+export function runSweep(m: ResolvedModel, opts: { step?: number; combined?: number } = {}): SweepResult {
+  const t0 = Date.now();
+  const bodies = buildCollisionBodies(m, opts.step ?? 1.2);
+  const J = m.joints.length;
+  const chain = m.joints.map((j) => ({ frameInParent: j.frameInParent, fixed: j.type === "fixed" }));
+  const range = (j: number): [number, number] => {
+    const jt = m.joints[j];
+    if (jt.type === "fixed" || jt.config === "frame") return [0, 0];
+    if (jt.limits) return [jt.limits.min * DEG, jt.limits.max * DEG];
+    return [-Math.PI, Math.PI];
+  };
+  const base = m.restPose.angles.map((a) => a * DEG);
+  const collisions: Collision[] = [];
+  let poses = 0;
+  let checks = 0;
+  const byIndex = new Map<number, CollisionBody>();
+  for (const b of bodies) byIndex.set(b.body, b);
+  const ids = [-1, ...Array.from({ length: J }, (_, i) => i)].filter((i) => byIndex.has(i));
+
+  // Every body transform is a rotation about the gyro center, so |p| is pose-invariant:
+  // radius-cull each body's samples once per pair instead of once per pose.
+  const relevant = (A: CollisionBody, B: CollisionBody) =>
+    A.points.filter((p) => {
+      const r = len(p);
+      return r >= B.rMin - 0.5 && r <= B.rMax + 0.5;
+    });
+  const testPair = (pts: Vec3[], A: CollisionBody, XA: Xform, B: CollisionBody, XB: Xform, angles: number[]) => {
+    const T = composeX(invertX(XB), XA);
+    let worst = 0;
+    let wp: Vec3 | null = null;
+    for (const p of pts) {
+      const q = applyX(T, p);
+      checks++;
+      const d = B.sdf(q);
+      if (d < -TOL && -d > worst) {
+        worst = -d;
+        wp = applyX(XB, q);
+      }
+    }
+    if (wp)
+      collisions.push({ a: A.id, b: B.id, aName: A.name, bName: B.name, depth: worst, angles: angles.map((x) => Math.round(x / DEG)), point: wp });
+    return !!wp;
+  };
+
+  for (let ia = 0; ia < ids.length; ia++)
+    for (let ib = ia + 1; ib < ids.length; ib++) {
+      const lo = ids[ia]; // outer (or stand = -1)
+      const hi = ids[ib];
+      const A = byIndex.get(hi)!; // inner body samples
+      const B = byIndex.get(lo)!;
+      // joints that change the relative pose: lo+1 .. hi
+      const js: number[] = [];
+      for (let j = lo + 1; j <= hi; j++) if (range(j)[1] > range(j)[0]) js.push(j);
+      const poseList: number[][] = [];
+      if (js.length === 0) poseList.push([...base]);
+      else if (js.length === 1) {
+        const [r0, r1] = range(js[0]);
+        for (let s = 0; s <= 72; s++) {
+          const a = [...base];
+          a[js[0]] = r0 + ((r1 - r0) * s) / 72;
+          poseList.push(a);
+        }
+      } else {
+        const n = opts.combined ?? 240;
+        for (let s = 1; s <= n; s++) {
+          const a = [...base];
+          js.forEach((j, q) => {
+            const [r0, r1] = range(j);
+            a[j] = r0 + (r1 - r0) * halton(s, PRIMES[q % PRIMES.length]);
+          });
+          poseList.push(a);
+        }
+      }
+      const ptsA = relevant(A, B);
+      const ptsB = relevant(B, A);
+      if (ptsA.length === 0 && ptsB.length === 0) continue;
+      for (const ang of poseList) {
+        poses++;
+        const X = bodyTransforms(chain, ang);
+        const XA = X[hi];
+        const XB: Xform = lo < 0 ? { R: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0] } : X[lo];
+        let hit = false;
+        if (ptsA.length) hit = testPair(ptsA, A, XA, B, XB, ang);
+        if (!hit && ptsB.length) hit = testPair(ptsB, B, XB, A, XA, ang);
+        if (hit) break; // one pose per pair is enough to report
+      }
+    }
+  return { collisions, poses, checks, ms: Date.now() - t0 };
+}
+
+/** Quick collision check at a single pose (viewer live monitor). Returns colliding body ids. */
+export function collisionsAtPose(bodies: CollisionBody[], m: ResolvedModel, anglesRad: number[], stride = 4): Set<string> {
+  const chain = m.joints.map((j) => ({ frameInParent: j.frameInParent, fixed: j.type === "fixed" }));
+  const X = bodyTransforms(chain, anglesRad);
+  const hits = new Set<string>();
+  const xf = (b: CollisionBody): Xform => (b.body < 0 ? { R: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0] } : X[b.body]);
+  for (let i = 0; i < bodies.length; i++)
+    for (let k = 0; k < bodies.length; k++) {
+      if (i === k) continue;
+      const A = bodies[i];
+      const B = bodies[k];
+      if (!A.points.length) continue;
+      if (Math.abs(A.body - B.body) === 0) continue;
+      const T = composeX(invertX(xf(B)), xf(A));
+      for (let p = 0; p < A.points.length; p += stride) {
+        const q = applyX(T, A.points[p]);
+        const r = len(q);
+        if (r < B.rMin - 0.5 || r > B.rMax + 0.5) continue;
+        if (B.sdf(q) < -0.05) {
+          hits.add(A.id);
+          hits.add(B.id);
+          break;
+        }
+      }
+    }
+  return hits;
+}
