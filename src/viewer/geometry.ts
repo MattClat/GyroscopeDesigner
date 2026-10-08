@@ -67,22 +67,68 @@ export function latheZ(poly: P2[], a0: number, a1: number, segPerRad = 24): THRE
   return merged;
 }
 
-/** Flat cap of a profile polygon at ring-local angle a, facing +/- tangent. */
-function profileCap(poly: P2[], a: number): THREE.BufferGeometry {
-  const shape = new THREE.Shape(poly.map(([r, z]) => new THREE.Vector2(r, z)));
-  const g = new THREE.ShapeGeometry(shape);
-  // shape XY -> (radial, Z)
-  const m = new THREE.Matrix4().makeBasis(new THREE.Vector3(Math.cos(a), Math.sin(a), 0), new THREE.Vector3(0, 0, 1), new THREE.Vector3(-Math.sin(a), Math.cos(a), 0));
-  g.applyMatrix4(m);
-  const out = g.toNonIndexed();
-  out.deleteAttribute("uv");
-  return out;
+/** Reverse every triangle's winding and negate its normals (non-indexed geometry). */
+function flipFaces(g: THREE.BufferGeometry) {
+  const pos = g.getAttribute("position") as THREE.BufferAttribute;
+  const nrm = g.getAttribute("normal") as THREE.BufferAttribute | undefined;
+  for (let i = 0; i < pos.count; i += 3) {
+    for (const attr of [pos, nrm]) {
+      if (!attr) continue;
+      const x = attr.getX(i + 1), y = attr.getY(i + 1), z = attr.getZ(i + 1);
+      attr.setXYZ(i + 1, attr.getX(i + 2), attr.getY(i + 2), attr.getZ(i + 2));
+      attr.setXYZ(i + 2, x, y, z);
+    }
+  }
+  if (nrm) for (let i = 0; i < nrm.count; i++) nrm.setXYZ(i, -nrm.getX(i), -nrm.getY(i), -nrm.getZ(i));
+  pos.needsUpdate = true;
+  if (nrm) nrm.needsUpdate = true;
+  return g;
 }
 
-/** Rounded end: the profile swept a half turn around the radial line at the ring end (plan-view semicircle). */
+/**
+ * Flat cap of a profile polygon at ring-local angle a. `outward` is the side the cap faces:
+ * +1 = increasing angle (the end of an arc), -1 = decreasing angle (the start of an arc).
+ */
+function profileCap(poly: P2[], a: number, outward: 1 | -1): THREE.BufferGeometry {
+  const shape = new THREE.Shape(poly.map(([r, z]) => new THREE.Vector2(r, z)));
+  const g = new THREE.ShapeGeometry(shape);
+  // right-handed basis: shape X -> radial, shape Y -> Z, shape normal -> radial x Z = -tangent
+  const radial = new THREE.Vector3(Math.cos(a), Math.sin(a), 0);
+  const up = new THREE.Vector3(0, 0, 1);
+  g.applyMatrix4(new THREE.Matrix4().makeBasis(radial, up, radial.clone().cross(up)));
+  const out = g.toNonIndexed();
+  out.deleteAttribute("uv");
+  return outward > 0 ? flipFaces(out) : out;
+}
+
+/**
+ * Rounded end: the outer half of the profile (r >= Rm) swept a half turn about the vertical line at r = Rm,
+ * giving a plan-view semicircle. Sweeping the whole profile would trace the surface twice with opposite
+ * winding, so only the outer half is used; the flat profile cap at the arc end closes the solid.
+ */
 function roundEnd(poly: P2[], a: number, dir: 1 | -1, Rm: number): THREE.BufferGeometry {
-  const steps = 12;
-  const n = poly.length;
+  // clip to r >= Rm and open the polygon into a chain that starts and ends on r = Rm
+  const clipped: P2[] = [];
+  for (let i = 0; i < poly.length; i++) {
+    const A = poly[i];
+    const B = poly[(i + 1) % poly.length];
+    const ka = A[0] >= Rm;
+    const kb = B[0] >= Rm;
+    if (ka) clipped.push(A);
+    if (ka !== kb) {
+      const u = (Rm - A[0]) / (B[0] - A[0]);
+      clipped.push([Rm, A[1] + u * (B[1] - A[1])]);
+    }
+  }
+  const n = clipped.length;
+  let cut = -1;
+  for (let i = 0; i < n; i++) {
+    const A = clipped[i];
+    const B = clipped[(i + 1) % n];
+    if (Math.abs(A[0] - Rm) < 1e-9 && Math.abs(B[0] - Rm) < 1e-9) cut = i;
+  }
+  const chain: P2[] = cut < 0 ? [...clipped, clipped[0]] : Array.from({ length: n }, (_, k) => clipped[(cut + 1 + k) % n]);
+  const steps = 14;
   const pos: number[] = [];
   const pt = (p: P2, psi: number) => {
     const d = p[0] - Rm;
@@ -93,15 +139,17 @@ function roundEnd(poly: P2[], a: number, dir: 1 | -1, Rm: number): THREE.BufferG
   for (let s = 0; s < steps; s++) {
     const p0 = (s / steps) * Math.PI;
     const p1 = ((s + 1) / steps) * Math.PI;
-    for (let i = 0; i < n; i++) {
-      const A = poly[i];
-      const B = poly[(i + 1) % n];
+    for (let i = 0; i + 1 < chain.length; i++) {
+      const A = chain[i];
+      const B = chain[i + 1];
       const q = [pt(A, p0), pt(B, p0), pt(B, p1), pt(A, p1)];
       pos.push(...q[0], ...q[1], ...q[2], ...q[0], ...q[2], ...q[3]);
     }
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  // a CCW profile swept toward increasing angle winds inward; sweeping the other way winds outward
+  if (dir > 0) flipFaces(g);
   g.computeVertexNormals();
   return g;
 }
@@ -139,14 +187,15 @@ export function ringGeometry(r: ResolvedRing): THREE.BufferGeometry {
       const mid = clipPolyZ(r.poly, c.win.zMin, c.win.zMax);
       if (below.length >= 3) parts.push(latheZ(below, c.from, c.to));
       if (above.length >= 3) parts.push(latheZ(above, c.from, c.to));
-      if (mid.length >= 3) parts.push(profileCap(mid, c.from), profileCap(mid, c.to));
+      if (mid.length >= 3) parts.push(profileCap(mid, c.from, 1), profileCap(mid, c.to, -1));
     }
   }
   if (!r.arc.full) {
     if (r.arc.endStyle === "round") {
+      parts.push(profileCap(r.poly, a0, -1), profileCap(r.poly, a1, 1));
       parts.push(roundEnd(r.poly, a0, -1, r.Rmid), roundEnd(r.poly, a1, 1, r.Rmid));
     } else {
-      parts.push(profileCap(r.poly, a0), profileCap(r.poly, a1));
+      parts.push(profileCap(r.poly, a0, -1), profileCap(r.poly, a1, 1));
     }
   }
   const g = mergeGeometries(
@@ -230,7 +279,7 @@ export function standPrimitiveGeometry(p: StandPrimitive, armWidth: number): THR
       ];
       g = latheZ(poly, 0, ang, 20);
       if (ang < 2 * Math.PI - 1e-6) {
-        g = mergeGeometries([g, profileCap(poly, 0), profileCap(poly, ang)]);
+        g = mergeGeometries([g, profileCap(poly, 0, -1), profileCap(poly, ang, 1)]);
       }
     }
     g.applyQuaternion(mat3ToQuat(p.R));

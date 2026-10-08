@@ -57,7 +57,7 @@ export function NumInput({
 export function Info({ text }: { text?: string }) {
   if (!text) return null;
   return (
-    <span className="info" tabIndex={0}>
+    <span className="prov" tabIndex={0}>
       i<span className="tip">{text}</span>
     </span>
   );

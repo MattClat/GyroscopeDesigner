@@ -415,7 +415,7 @@ input[type="color"] {
   color: var(--warn);
   border-color: color-mix(in srgb, var(--warn) 50%, var(--line));
 }
-.info {
+.prov {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -430,7 +430,7 @@ input[type="color"] {
   cursor: help;
   flex-shrink: 0;
 }
-.info .tip {
+.prov .tip {
   display: none;
   position: fixed;
   z-index: 100;
@@ -448,8 +448,8 @@ input[type="color"] {
   margin-left: 18px;
   margin-top: -8px;
 }
-.info:hover .tip,
-.info:focus .tip {
+.prov:hover .tip,
+.prov:focus .tip {
   display: block;
 }
 .readout {
