@@ -1,14 +1,15 @@
-import { Grid, Line, OrbitControls, OrthographicCamera, PerspectiveCamera } from "@react-three/drei";
+import { Grid, Html, Line, OrbitControls, OrthographicCamera, PerspectiveCamera } from "@react-three/drei";
 import { useFrame, useThree, type ThreeEvent } from "@react-three/fiber";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import { assemblySequence } from "../engine/assembly";
+import { CONFIG_LABEL } from "../engine/joints";
 import { bodyTransforms, chainOf } from "../engine/kinematics";
 import { buildCollisionBodies, collisionsAtPose } from "../engine/sweep";
-import type { ResolvedModel } from "../engine/types";
+import type { PivotHardware, ResolvedModel } from "../engine/types";
 import type { Vec3 } from "../engine/vec";
-import { DEG, mulMM, mulMV, rotX, scale } from "../engine/vec";
+import { add, DEG, mulMM, mulMV, rotX, scale } from "../engine/vec";
 import { useStore, type ViewState } from "../store/designStore";
 import { axialCylinder, cylinderBetween, mat3ToQuat, ringGeometry, shellPieceGeometry, standPrimitiveGeometry } from "./geometry";
 import { useViewerCmd } from "./viewerCmd";
@@ -25,7 +26,47 @@ interface PartMesh {
   partId: string;
   /** local direction hardware moves along in exploded view */
   explodeDir?: Vec3;
+  /** the pivot this piece belongs to (hardware, pads, caps): highlighted with its label */
+  pivot?: string;
 }
+
+/** Callout naming the hardware at one pivot, drawn in the frame of the body that holds it. */
+export interface HwLabel {
+  key: string;
+  owner: { kind: "body"; b: number } | { kind: "stand" } | { kind: "sat"; i: number };
+  /** where the leader line starts (outer end of the hardware) and the outward direction, local */
+  anchor: Vec3;
+  dir: Vec3;
+  title: string;
+  sub: string;
+  lines: { color: string; text: string; short: string }[];
+}
+
+const PIVOT_PIECE = /-(ppad|cpad|hub|bush\d+|pin|cap|collar|washer|opad|apad)$/;
+const f1 = (x: number) => (Math.round(x * 10) / 10).toString();
+
+/** Text lines for one pivot's hardware stack, outermost last. */
+function pivotLines(m: ResolvedModel, pv: PivotHardware, parentName: string, childName: string, pinNote: string, pads: string | null) {
+  const hw = m.hw;
+  const lines: { color: string; text: string; short: string }[] = [];
+  if (pv.pin.length > 0) lines.push({ color: STEEL, short: `Pin ${f1(hw.d)}×${f1(pv.pin.length)}`, text: `Pin Ø${f1(hw.d)} × ${f1(pv.pin.length)} mm${pinNote ? ` (${pinNote})` : ""}` });
+  const byOwner = new Map<string, number>();
+  for (const b of pv.bushings) {
+    const who = b.owner === "child" ? childName : parentName;
+    byOwner.set(who, (byOwner.get(who) ?? 0) + 1);
+  }
+  for (const [who, n] of byOwner)
+    lines.push({ color: BRONZE, short: `${n > 1 ? `${n}× ` : ""}bushing`, text: `${n > 1 ? `${n} × ` : ""}Bushing ${f1(hw.boreB)}×${f1(hw.ODb)}×${f1(hw.Lb)} pressed in ${who}` });
+  if (pv.cap) lines.push({ color: "#8fa3b8", short: "cap", text: `Cap plug Ø${f1(pv.cap.diameter)} in ${parentName} (holds the pin)` });
+  if (pv.collar) lines.push({ color: BRASS, short: "collar", text: `Collar Ø${f1(pv.collar.od)} on the pin (${childName} side)` });
+  if (pv.washer) lines.push({ color: STEEL, short: "washer", text: `Thrust washer Ø${f1(hw.washerOD)} × ${f1(hw.washerT)}` });
+  if (pv.hub) lines.push({ color: "#8fa3b8", short: "hub", text: `Hub on ${parentName} (stacks the bushings)` });
+  if (pads) lines.push({ color: "#8fa3b8", short: "pads", text: pads });
+  return lines;
+}
+
+const outerStation = (pv: PivotHardware) =>
+  Math.max(pv.parentOuter, pv.pin.to, pv.cap?.to ?? 0, pv.collar?.to ?? 0, pv.washer?.to ?? 0, pv.hub?.to ?? 0, ...pv.bushings.map((b) => b.to));
 
 const BRONZE = "#b98a4b";
 const STEEL = "#c9ced6";
@@ -57,6 +98,9 @@ function buildParts(m: ResolvedModel) {
   const stand: PartMesh[] = [];
   const crescents = m.moon?.crescents ?? [];
   const sats: PartMesh[][] = crescents.map(() => []);
+  const labels: HwLabel[] = [];
+  const pivotAlias = new Map<string, string>();
+  const axleExtra = new Map<string, { pv: PivotHardware; child: string; pads: string | null }>();
   const satIdx = (id: string) => crescents.findIndex((c) => c.id === id);
   const design = m.design;
   m.rings.forEach((r, i) => {
@@ -112,6 +156,26 @@ function buildParts(m: ResolvedModel) {
         bodies[jt.child].push({ key: `${k}-collar`, geometry: cylinderBetween(C(pv.collar.from), C(pv.collar.to), pv.collar.od / 2, m.hw.d / 2), kind: "brass", color: BRASS, partId: "hardware", explodeDir: pv.dirChild });
       if (pv.washer)
         parentList.push({ key: `${k}-washer`, geometry: cylinderBetween(P(pv.washer.from), P(pv.washer.to), m.hw.washerOD / 2, m.design.hardware.washer.id_ / 2), kind: "steel", color: STEEL, partId: "hardware", explodeDir: dirP });
+      // callout
+      const [pName, cName] = jt.label.split(" → ");
+      const inChild = jt.config === "pin-in-child" || jt.config === "cantilever";
+      const pinNote = si >= 0 ? `axle, glued in ${crescents[si].name}` : inChild ? `fixed in ${cName}` : jt.config === "glued-pin" ? `glued in ${pName}` : `slips through ${pName}`;
+      const pads = pv.parentPadH > 0 || pv.childPadH > 0 ? `Thrust pads, ${f1(jt.faceGap)} mm face gap` : null;
+      if (si >= 0) {
+        // the axle pin also carries ring 0: listed on the crescent's axle callout
+        pivotAlias.set(k, crescents[si].id);
+        axleExtra.set(crescents[si].id, { pv, child: cName, pads });
+        return;
+      }
+      labels.push({
+        key: k,
+        owner: si >= 0 ? { kind: "sat", i: si } : jt.parent >= 0 ? { kind: "body", b: jt.parent } : { kind: "stand" },
+        anchor: P(outerStation(pv) + 0.5),
+        dir: dirP,
+        title: `${jt.label}${jt.pivots.length > 1 ? (pv.sign > 0 ? " · side +" : " · side −") : ""}`,
+        sub: CONFIG_LABEL[jt.config],
+        lines: pivotLines(m, pv, pName, cName, pinNote, pads),
+      });
     });
   }
   // moon crescents (own frame: local X = anchor axis) and their stand-arm hardware
@@ -133,6 +197,22 @@ function buildParts(m: ResolvedModel) {
     pv.bushings.forEach((b, bi) =>
       stand.push({ key: `${c.id}-bush${bi}`, geometry: cylinderBetween(W(b.from), W(b.to), m.hw.ODb / 2 + 0.01, m.hw.boreB / 2), kind: "bronze", color: BRONZE, partId: "hardware", explodeDir: pv.dirParent }),
     );
+    const extra = axleExtra.get(c.id);
+    const lines = pivotLines(m, pv, "the stand arm", c.name, `glued in ${c.name}`, pv.parentPadH > 0 || pv.childPadH > 0 ? "Thrust pads: stand arm / crescent" : null);
+    if (extra) {
+      // ring 0 turns on the same pin: its bushing and pads
+      const inner = pivotLines(m, { ...extra.pv, pin: { ...extra.pv.pin, length: 0 }, cap: null, collar: null, washer: null, hub: null }, c.name, extra.child, "", extra.pads ? `Thrust pads: ${c.name} / ${extra.child}` : null);
+      lines.push(...inner);
+    }
+    labels.push({
+      key: c.id,
+      owner: { kind: "stand" },
+      anchor: W(outerStation(pv) + 0.5),
+      dir: pv.dirParent,
+      title: extra ? `Axle: stand → ${c.name} → ${extra.child}` : `Stand → ${c.name}`,
+      sub: "One pin on the anchor axis",
+      lines,
+    });
   });
 
   // platform
@@ -177,7 +257,13 @@ function buildParts(m: ResolvedModel) {
   m.stand.primitives.forEach((p, i) =>
     stand.push({ key: `stand${i}`, geometry: standPrimitiveGeometry(p, m.stand.armWidth), kind: "printed", color: sc, partId: "stand" }),
   );
-  return { bodies, stand, sats, ballPart, ballBody: pl.body };
+  // tag every pivot piece with its pivot, for highlighting from the labels
+  for (const p of [...bodies.flat(), ...sats.flat(), ...stand])
+    if (PIVOT_PIECE.test(p.key)) {
+      const k = p.key.replace(PIVOT_PIECE, "");
+      p.pivot = pivotAlias.get(k) ?? k;
+    }
+  return { bodies, stand, sats, ballPart, ballBody: pl.body, labels };
 }
 
 function materialProps(kind: Kind, color: string, xray: boolean, clip: THREE.Plane[], dim: boolean) {
@@ -249,7 +335,7 @@ export function Scene() {
   const groupRefs = useRef<(THREE.Group | null)[]>([]);
   const satRefs = useRef<(THREE.Group | null)[]>([]);
   const standRef = useRef<THREE.Group | null>(null);
-  const hwRefs = useRef<Map<string, { mesh: THREE.Mesh; dir: Vec3; base: THREE.Vector3 }>>(new Map());
+  const hwRefs = useRef<Map<string, { mesh: THREE.Object3D; dir: Vec3; base: THREE.Vector3 }>>(new Map());
   const matRefs = useRef<Map<string, THREE.MeshStandardMaterial[]>>(new Map());
   const anim = useRef({ t: 0, explode: 0, lift: 0, step: -1, lastHits: "" });
   const hitIds = useRef<Set<string>>(new Set());
@@ -370,6 +456,95 @@ export function Scene() {
     if (partId !== "hardware") select(partId);
   };
 
+  // ---- section caps: each closed part counts its back (+1) and front (-1) faces in the stencil
+  // buffer behind the cut; a cap face on the cut plane then fills wherever the count is non-zero
+  const capping = clip.length > 0 && !view.xray;
+  const stencilMats = useMemo(() => {
+    if (!clip.length) return null;
+    const mk = (side: THREE.Side, op: THREE.StencilOp) =>
+      new THREE.MeshBasicMaterial({
+        side,
+        colorWrite: false,
+        depthWrite: false,
+        depthTest: false,
+        clippingPlanes: clip,
+        stencilWrite: true,
+        stencilFunc: THREE.AlwaysStencilFunc,
+        stencilFail: op,
+        stencilZFail: op,
+        stencilZPass: op,
+      });
+    return { back: mk(THREE.BackSide, THREE.IncrementWrapStencilOp), front: mk(THREE.FrontSide, THREE.DecrementWrapStencilOp) };
+  }, [clip]);
+  const capMats = useMemo(() => new Map<string, THREE.MeshStandardMaterial>(), [clip]);
+  // CAD-style hatch on the cut faces: diagonal stripes, about 3 mm apart on the part
+  const hatch = useMemo(() => {
+    const cv = document.createElement("canvas");
+    cv.width = cv.height = 64;
+    const g = cv.getContext("2d")!;
+    g.fillStyle = "#ffffff";
+    g.fillRect(0, 0, 64, 64);
+    g.strokeStyle = "#9a9a9a";
+    g.lineWidth = 7;
+    for (const o of [-64, 0, 64]) {
+      g.beginPath();
+      g.moveTo(o, 64);
+      g.lineTo(o + 64, 0);
+      g.stroke();
+    }
+    const t = new THREE.CanvasTexture(cv);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  }, []);
+  useEffect(() => () => hatch.dispose(), [hatch]);
+  const OD_ = model.outerDiameter;
+  useEffect(() => {
+    hatch.repeat.set((OD_ * 4) / 3, (OD_ * 4) / 3);
+  }, [hatch, OD_]);
+  useEffect(
+    () => () => {
+      stencilMats?.back.dispose();
+      stencilMats?.front.dispose();
+      capMats.forEach((mm) => mm.dispose());
+    },
+    [stencilMats, capMats],
+  );
+  const capMat = (color: string) => {
+    let mm = capMats.get(color);
+    if (!mm) {
+      mm = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(color).multiplyScalar(0.9),
+        map: hatch,
+        metalness: 0,
+        roughness: 0.85,
+        side: THREE.DoubleSide,
+        stencilWrite: true,
+        stencilRef: 0,
+        stencilFunc: THREE.NotEqualStencilFunc,
+        stencilFail: THREE.ReplaceStencilOp,
+        stencilZFail: THREE.ReplaceStencilOp,
+        stencilZPass: THREE.ReplaceStencilOp,
+      });
+      capMats.set(color, mm);
+    }
+    return mm;
+  };
+  const capGeom = useMemo(() => new THREE.PlaneGeometry(1, 1), []);
+  const capPose = useMemo(() => {
+    if (!clip.length) return null;
+    const pl = clip[0];
+    const c = new THREE.Vector3(0, 0, H);
+    pl.projectPoint(c, c);
+    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), pl.normal);
+    return { position: c, quaternion: q };
+  }, [clip, H]);
+  const caps: { color: string; ro: number }[] = [];
+  const noRay = () => null;
+
+  // ---- hardware highlight from the labels (or hovering a piece)
+  const [hot, setHot] = useState<string | null>(null);
+
   const visibleBodies = st ? new Set(st.visible) : null;
   const showStand = view.showStand && (!st || st.showStand);
   const showBall = !st || st.showBall;
@@ -378,20 +553,48 @@ export function Scene() {
     if (view.hardwareOnly && (p.kind === "printed" || p.kind === "cap")) return null;
     const dim = !!(st && st.moving !== null && st.moving !== body && body >= 0 && p.kind === "printed");
     const props = materialProps(p.kind, p.color, view.xray && p.kind !== "steel" && p.kind !== "bronze" && p.kind !== "brass", clip, dim);
+    const metal = p.kind === "steel" || p.kind === "bronze" || p.kind === "brass";
+    // a highlighted pivot's hardware glows and shows through the printed parts around it
+    const lit = !!p.pivot && p.pivot === hot && metal;
+    const capped = capping && stencilMats && !dim;
+    let ro = 0;
+    if (capped) {
+      ro = 1 + 2 * caps.length;
+      caps.push({ color: p.color, ro });
+    }
     return (
-      <mesh
+      <group
         key={p.key}
-        geometry={p.geometry}
-        onClick={onClick(p.partId)}
-        onPointerDown={onDown(body)}
-        ref={(mesh) => {
-          if (mesh && p.explodeDir) hwRefs.current.set(p.key, { mesh, dir: p.explodeDir, base: new THREE.Vector3(0, 0, 0) });
+        ref={(g) => {
+          if (g && p.explodeDir) hwRefs.current.set(p.key, { mesh: g, dir: p.explodeDir, base: new THREE.Vector3(0, 0, 0) });
         }}
       >
-        <meshStandardMaterial ref={p.kind === "printed" || p.kind === "cap" ? registerMat(p.partId) : undefined} {...props} />
-      </mesh>
+        <mesh
+          geometry={p.geometry}
+          renderOrder={lit ? 9500 : 0}
+          onClick={onClick(p.partId)}
+          onPointerDown={onDown(body)}
+          onPointerOver={p.pivot && metal ? (e) => (e.stopPropagation(), setHot(p.pivot!)) : undefined}
+          onPointerOut={p.pivot && metal ? () => setHot(null) : undefined}
+        >
+          <meshStandardMaterial
+            ref={p.kind === "printed" || p.kind === "cap" ? registerMat(p.partId) : undefined}
+            {...props}
+            {...(metal
+              ? { emissive: lit ? "#ff8a1f" : "#000000", emissiveIntensity: lit ? 0.9 : 1, depthTest: !lit, transparent: lit, opacity: lit ? 0.92 : 1 }
+              : {})}
+          />
+        </mesh>
+        {capped && <mesh geometry={p.geometry} material={stencilMats!.back} renderOrder={ro} raycast={noRay} />}
+        {capped && <mesh geometry={p.geometry} material={stencilMats!.front} renderOrder={ro} raycast={noRay} />}
+      </group>
     );
   };
+  const renderLabels = (owner: HwLabel["owner"]["kind"], idx: number) =>
+    view.showLabels &&
+    parts.labels
+      .filter((l) => l.owner.kind === owner && (owner === "stand" || (l.owner.kind === "body" ? l.owner.b : (l.owner as { i: number }).i) === idx))
+      .map((l) => <HwCallout key={`lbl-${l.key}`} l={l} hot={hot === l.key} setHot={setHot} />);
 
   const OD = model.outerDiameter;
   const Xpose = useMemo(() => bodyTransforms(chain, angles.map((x) => x * DEG)), [chain, angles]);
@@ -418,12 +621,14 @@ export function Scene() {
       {showStand && (
         <group ref={standRef} position={[0, 0, H]}>
           {parts.stand.map((p) => renderPart(p, -1))}
+          {renderLabels("stand", 0)}
         </group>
       )}
       {showStand &&
         parts.sats.map((list, ci) => (
           <group key={`sat${ci}`} ref={(g) => (satRefs.current[ci] = g)} position={[0, 0, H]}>
             {list.map((p) => renderPart(p, -2))}
+            {renderLabels("sat", ci)}
           </group>
         ))}
       {parts.bodies.map((list, b) =>
@@ -431,6 +636,7 @@ export function Scene() {
           <group key={b} ref={(g) => (groupRefs.current[b] = g)} position={[0, 0, H]}>
             {list.map((p) => renderPart(p, b))}
             {b === parts.ballBody && showBall && !view.hardwareOnly && renderPart(parts.ballPart, b)}
+            {renderLabels("body", b)}
           </group>
         ),
       )}
@@ -490,9 +696,80 @@ export function Scene() {
             </mesh>
           );
         })}
-      {view.section.enabled && <SectionPlaneVisual axis={view.section.axis} offset={view.section.offset} H={H} size={OD * 1.6} />}
+      {/* cut faces: one cap per part, drawn right after that part's stencil count (after every part above) */}
+      {capping &&
+        capPose &&
+        caps.map((c) => (
+          <mesh
+            key={`cap${c.ro}`}
+            geometry={capGeom}
+            material={capMat(c.color)}
+            renderOrder={c.ro + 1}
+            position={capPose.position}
+            quaternion={capPose.quaternion}
+            scale={[OD * 4, OD * 4, 1]}
+            raycast={noRay}
+          />
+        ))}
+      {view.section.enabled && !capping && <SectionPlaneVisual axis={view.section.axis} offset={view.section.offset} H={H} size={OD * 1.6} />}
       <CameraRig model={model} />
     </>
+  );
+}
+
+/** Leader line out along the pivot axis and a card listing the hardware; the card sits on the side the line points to on screen. */
+function HwCallout({ l, hot, setHot }: { l: HwLabel; hot: boolean; setHot: (k: string | null) => void }) {
+  const end = add(l.anchor, scale(l.dir, 14));
+  const ref = useRef<THREE.Group>(null);
+  const card = useRef<HTMLDivElement>(null);
+  const camera = useThree((s) => s.camera);
+  const side = useRef(0);
+  useFrame(() => {
+    const g = ref.current;
+    if (!g || !card.current) return;
+    const a = new THREE.Vector3(...l.anchor).applyMatrix4(g.matrixWorld).project(camera);
+    const b = new THREE.Vector3(...end).applyMatrix4(g.matrixWorld).project(camera);
+    const s = b.x >= a.x ? 1 : -1;
+    if (s !== side.current) {
+      side.current = s;
+      card.current.style.transform = s > 0 ? "translate(6px, -50%)" : "translate(calc(-100% - 6px), -50%)";
+    }
+  });
+  return (
+    <group ref={ref}>
+      <Line points={[l.anchor, end]} color={hot ? "#ff9f43" : "#8fb3d9"} lineWidth={hot ? 2 : 1.2} transparent opacity={0.9} depthTest={false} renderOrder={9000} />
+      <Html position={end} zIndexRange={[hot ? 25 : 20, 1]} style={{ pointerEvents: "none" }}>
+        <div
+          ref={card}
+          className={`hw-label ${hot ? "hot" : ""}`}
+          style={{ transform: "translate(6px, -50%)" }}
+          onMouseEnter={() => setHot(l.key)}
+          onMouseLeave={() => setHot(null)}
+        >
+          <div className="hl-title">{l.title}</div>
+          {hot ? (
+            <>
+              <div className="hl-sub">{l.sub}</div>
+              {l.lines.map((ln, i) => (
+                <div key={i} className="hl-line">
+                  <i style={{ background: ln.color }} />
+                  {ln.text}
+                </div>
+              ))}
+            </>
+          ) : (
+            <div className="hl-short">
+              {l.lines.map((ln, i) => (
+                <span key={i}>
+                  <i style={{ background: ln.color }} />
+                  {ln.short}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      </Html>
+    </group>
   );
 }
 

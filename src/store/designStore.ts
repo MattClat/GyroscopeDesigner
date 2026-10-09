@@ -32,6 +32,8 @@ export interface ViewState {
   showEnvelopes: boolean;
   showCG: boolean;
   showAxes: boolean;
+  /** callouts naming the hardware at each pivot */
+  showLabels: boolean;
   hardwareOnly: boolean;
   xray: boolean;
   ortho: boolean;
@@ -103,6 +105,7 @@ export const useStore = create<Store>((set, get) => ({
     showEnvelopes: false,
     showCG: false,
     showAxes: true,
+    showLabels: true,
     hardwareOnly: false,
     xray: false,
     ortho: false,

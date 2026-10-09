@@ -69,8 +69,18 @@ npm run build             # production build in dist/
 ### Viewport
 
 Standard views (Iso/Front/Top/Right), perspective/ortho, Stand, X-ray, Hardware-only, Envelopes
-(swept spheres), CG markers, Axes, a draggable Section plane, and an Explode slider. Pose modes:
+(swept spheres), CG markers, Axes, Labels, a draggable Section plane, and an Explode slider. Pose modes:
 Initial, Rest (gravity), Zero.
+
+- **Labels:** a callout at each pivot.
+  - It sits on a leader line along the pivot axis, and its one-line summary lists the hardware there
+    (pin, bushings, cap, collar, washer, hub, thrust pads).
+  - Hover a callout (or any bushing, pin, collar or washer) to expand the full list: sizes, which part
+    each bushing is pressed into, and how the pin is held. That pivot's hardware glows orange and shows
+    through the printed parts.
+  - On the moon layout each axle is one callout covering the stand arm, the crescent and Ring A.
+- **Section:** cut faces are filled and hatched. The fill uses the stencil technique in
+  `Scene.tsx`, which needs closed meshes.
 
 ### Export package
 
@@ -348,6 +358,15 @@ swing-limit fitting, the Size tab, collapsible panels.
   - a too-small wall increase;
   - a fix that unlocked a locked joint;
   - a counterweight fix that could crash.
+
+- **Filled section caps need closed, consistently wound meshes.**
+  - For each part, back faces add 1 and front faces subtract 1 in the stencil buffer (no depth test).
+    Then one hatched cap plane per part, on the cut plane, is drawn where the count isn't zero and
+    resets it.
+  - Each part needs its own render order: part, then its stencil passes, then its cap. The Canvas must
+    be created with `stencil: true`.
+- **React props that stop being passed are not reset.** A highlight that sets `depthTest: false` must
+  pass `depthTest: true` again when it ends, or the part stays see-through.
 
 ### Sweep and collisions
 

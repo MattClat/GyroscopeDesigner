@@ -50,7 +50,7 @@ export function Viewport() {
 
   return (
     <div className="viewport">
-      <Canvas gl={{ localClippingEnabled: true, antialias: true }} dpr={[1, 2]} onPointerMissed={() => useStore.getState().select(null)}>
+      <Canvas gl={{ localClippingEnabled: true, antialias: true, stencil: true }} dpr={[1, 2]} onPointerMissed={() => useStore.getState().select(null)}>
         <Scene />
       </Canvas>
 
@@ -72,6 +72,9 @@ export function Viewport() {
           <Toggle on={view.showEnvelopes} onClick={() => setView((s) => ({ showEnvelopes: !s.showEnvelopes }))} title="Swept envelopes as translucent spheres">Envelopes</Toggle>
           <Toggle on={view.showCG} onClick={() => setView((s) => ({ showCG: !s.showCG }))} title="Subassembly centers of gravity">CG</Toggle>
           <Toggle on={view.showAxes} onClick={() => setView((s) => ({ showAxes: !s.showAxes }))}>Axes</Toggle>
+          <Toggle on={view.showLabels} onClick={() => setView((s) => ({ showLabels: !s.showLabels }))} title="Label the hardware at each pivot (hover a label to highlight its parts)">
+            Labels
+          </Toggle>
         </div>
         <div className="group">
           <Toggle on={view.section.enabled} onClick={() => setView((s) => ({ section: { ...s.section, enabled: !s.section.enabled } }))}>Section</Toggle>

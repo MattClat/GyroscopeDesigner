@@ -643,6 +643,7 @@ input[type="color"] {
   background: radial-gradient(ellipse at 50% 30%, color-mix(in srgb, var(--panel-2) 80%, var(--bg)), var(--bg));
 }
 .vp-toolbar {
+  z-index: 40;
   position: absolute;
   top: 8px;
   left: 8px;
@@ -675,6 +676,7 @@ input[type="color"] {
   padding: 0 4px;
 }
 .vp-joints {
+  z-index: 40;
   position: absolute;
   left: 8px;
   bottom: 30px;
@@ -777,6 +779,7 @@ input[type="color"] {
   margin-top: 4px;
 }
 .vp-status {
+  z-index: 40;
   position: absolute;
   right: 10px;
   bottom: 8px;
@@ -1183,4 +1186,65 @@ tr.purchased td:first-child {
   .brand span {
     display: none;
   }
+}
+
+/* hardware callouts in the viewport */
+.hw-label {
+  pointer-events: auto;
+  min-width: 0;
+  width: max-content;
+  max-width: 250px;
+  padding: 5px 7px 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+  border: 1px solid color-mix(in srgb, var(--text) 18%, transparent);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+  color: var(--text);
+  font-size: 10.5px;
+  line-height: 1.35;
+  white-space: normal;
+  user-select: none;
+  cursor: default;
+  transition: border-color 0.12s, box-shadow 0.12s;
+}
+.hw-label.hot {
+  border-color: #ff9f43;
+  box-shadow: 0 0 0 1px #ff9f43, 0 2px 10px rgba(0, 0, 0, 0.35);
+}
+.hw-label .hl-title {
+  font-weight: 600;
+  font-size: 11px;
+}
+.hw-label .hl-sub {
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+.hw-label .hl-line {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+}
+.hw-label .hl-line i {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  transform: translateY(1px);
+}
+.hw-label .hl-short {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 7px;
+  color: var(--muted);
+}
+.hw-label .hl-short span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+.hw-label .hl-short i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
 }
