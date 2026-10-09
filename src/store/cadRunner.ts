@@ -10,6 +10,18 @@ import { runSweepTest } from "./sweepRunner";
 let worker: Worker | null = null;
 let seq = 0;
 
+/** The one CAD worker (OpenCascade is large: export and the viewer preview share it). */
+export function cadWorker(): Worker {
+  if (!worker) worker = new Worker(new URL("../workers/cadWorker.ts", import.meta.url), { type: "module" });
+  return worker;
+}
+export const nextCadId = () => ++seq;
+/** Forget a worker that died, so the next request starts a fresh one. */
+export function dropCadWorker(w: Worker) {
+  if (worker === w) worker = null;
+  w.terminate();
+}
+
 export type CadExportKind = "assembly" | "package";
 
 const safe = (s: string) => s.replace(/[^A-Za-z0-9_.-]+/g, "_");
@@ -45,11 +57,11 @@ export async function exportCad(kind: CadExportKind, mode: GeometryMode, pose: P
   const design = useStore.getState().design;
   const model = useStore.getState().model;
   const drc = useStore.getState().drc;
-  if (!worker) worker = new Worker(new URL("../workers/cadWorker.ts", import.meta.url), { type: "module" });
-  const id = ++seq;
+  const w0 = cadWorker();
+  const id = nextCadId();
   onProgress("Starting the CAD build");
   const res = await new Promise<CadResponse["done"] | null>((resolveP) => {
-    const w = worker!;
+    const w = w0;
     const onMsg = (e: MessageEvent<CadResponse>) => {
       if (e.data.id !== id) return;
       if (e.data.progress) onProgress(e.data.progress);
@@ -72,8 +84,7 @@ export async function exportCad(kind: CadExportKind, mode: GeometryMode, pose: P
       w.removeEventListener("message", onMsg);
       w.removeEventListener("error", onErr);
       w.removeEventListener("messageerror", onErr);
-      worker = null;
-      w.terminate();
+      dropCadWorker(w);
       useStore.getState().notify(`CAD export failed: ${"message" in ev && ev.message ? ev.message : "the CAD worker stopped"}`);
       resolveP(null);
     };

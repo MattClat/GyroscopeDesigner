@@ -79,6 +79,12 @@ Initial, Rest (gravity), Zero.
     each bushing is pressed into, and how the pin is held. That pivot's hardware glows orange and shows
     through the printed parts.
   - On the moon layout each axle is one callout covering the stand arm, the crescent and Ring A.
+- **Detail** (on by default): the viewer shows the exported CAD parts, with pin holes, bushing pockets,
+  crush ribs and pads.
+  - They're built in the CAD worker about 0.7 s after edits pause, which takes a few seconds; the
+    button reads "Detail…" meanwhile.
+  - Until a build matches the current design, the simplified parts are shown. Those have no holes,
+    because they're quick meshes for live editing.
 - **Section:** cut faces are filled and hatched. The fill uses the stencil technique in
   `Scene.tsx`, which needs closed meshes.
 

@@ -11,6 +11,7 @@ import type { PivotHardware, ResolvedModel } from "../engine/types";
 import type { Vec3 } from "../engine/vec";
 import { add, DEG, mulMM, mulMV, rotX, scale } from "../engine/vec";
 import { useStore, type ViewState } from "../store/designStore";
+import { usePreview } from "../store/previewRunner";
 import { axialCylinder, cylinderBetween, mat3ToQuat, ringGeometry, shellPieceGeometry, standPrimitiveGeometry } from "./geometry";
 import { useViewerCmd } from "./viewerCmd";
 
@@ -301,6 +302,33 @@ export function Scene() {
   const step = useStore((s) => s.assembleStep);
   const theme = useStore((s) => s.theme);
   const parts = useMemo(() => buildParts(model), [model]);
+  // ---- CAD detail: the exported parts (holes, pockets, ribs) replace the simplified printed parts
+  const design = useStore((s) => s.design);
+  const preview = usePreview();
+  const cadGeoms = useMemo(() => {
+    const map = new Map<string, { geometry: THREE.BufferGeometry; color: string }>();
+    for (const pm of preview.meshes) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.BufferAttribute(pm.positions, 3));
+      g.setAttribute("normal", new THREE.BufferAttribute(pm.normals, 3));
+      g.setIndex(new THREE.BufferAttribute(pm.index, 1));
+      g.computeBoundingSphere();
+      map.set(pm.key, { geometry: g, color: pm.color });
+    }
+    return map;
+  }, [preview.meshes]);
+  useEffect(() => () => cadGeoms.forEach((x) => x.geometry.dispose()), [cadGeoms]);
+  const detail = view.cadDetail && preview.forDesign === design && cadGeoms.size > 0;
+  /** CAD part key for a viewer part id (ring:<id> -> ring:<index>; crescents, platform and stand keep theirs) */
+  const cadKeyOf = (partId: string) => {
+    if (partId.startsWith("ring:")) return `ring:${model.rings.findIndex((r) => `ring:${r.id}` === partId)}`;
+    return partId;
+  };
+  const cadParts = (keys: string[], partId: string): PartMesh[] =>
+    keys.flatMap((k) => {
+      const c = cadGeoms.get(k);
+      return c ? [{ key: `cad-${k}`, geometry: c.geometry, kind: "printed" as const, color: c.color, partId }] : [];
+    });
   const collisionBodies = useMemo(() => (view.animateSweep ? buildCollisionBodies(model, 1.6) : null), [model, view.animateSweep]);
   const steps = useMemo(() => (mode === "assemble" ? assemblySequence(model) : null), [model, mode]);
   const st = steps ? steps[Math.min(step, steps.length - 1)] : null;
@@ -551,6 +579,7 @@ export function Scene() {
 
   const renderPart = (p: PartMesh, body: number) => {
     if (view.hardwareOnly && (p.kind === "printed" || p.kind === "cap")) return null;
+    if (detail && p.kind === "printed" && !p.key.startsWith("cad-") && cadGeoms.has(cadKeyOf(p.partId))) return null;
     const dim = !!(st && st.moving !== null && st.moving !== body && body >= 0 && p.kind === "printed");
     const props = materialProps(p.kind, p.color, view.xray && p.kind !== "steel" && p.kind !== "bronze" && p.kind !== "brass", clip, dim);
     const metal = p.kind === "steel" || p.kind === "bronze" || p.kind === "brass";
@@ -621,6 +650,7 @@ export function Scene() {
       {showStand && (
         <group ref={standRef} position={[0, 0, H]}>
           {parts.stand.map((p) => renderPart(p, -1))}
+          {detail && cadParts(["stand"], "stand").map((p) => renderPart(p, -1))}
           {renderLabels("stand", 0)}
         </group>
       )}
@@ -628,6 +658,7 @@ export function Scene() {
         parts.sats.map((list, ci) => (
           <group key={`sat${ci}`} ref={(g) => (satRefs.current[ci] = g)} position={[0, 0, H]}>
             {list.map((p) => renderPart(p, -2))}
+            {detail && model.moon && cadParts([model.moon.crescents[ci].id], model.moon.crescents[ci].id).map((p) => renderPart(p, -2))}
             {renderLabels("sat", ci)}
           </group>
         ))}
@@ -635,6 +666,8 @@ export function Scene() {
         visibleBodies && !visibleBodies.has(b) ? null : (
           <group key={b} ref={(g) => (groupRefs.current[b] = g)} position={[0, 0, H]}>
             {list.map((p) => renderPart(p, b))}
+            {detail && b < model.rings.length && cadParts([`ring:${b}`], `ring:${model.rings[b].id}`).map((p) => renderPart(p, b))}
+            {detail && b === model.platform.body && cadParts(["platform", "platform-top", "ballast-cover"], "platform").map((p) => renderPart(p, b))}
             {b === parts.ballBody && showBall && !view.hardwareOnly && renderPart(parts.ballPart, b)}
             {renderLabels("body", b)}
           </group>

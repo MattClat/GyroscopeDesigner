@@ -34,6 +34,8 @@ export interface ViewState {
   showAxes: boolean;
   /** callouts naming the hardware at each pivot */
   showLabels: boolean;
+  /** show the exported CAD geometry (holes, pockets, ribs) instead of the simplified parts */
+  cadDetail: boolean;
   hardwareOnly: boolean;
   xray: boolean;
   ortho: boolean;
@@ -106,6 +108,7 @@ export const useStore = create<Store>((set, get) => ({
     showCG: false,
     showAxes: true,
     showLabels: true,
+    cadDetail: true,
     hardwareOnly: false,
     xray: false,
     ortho: false,

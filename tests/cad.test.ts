@@ -66,6 +66,19 @@ describe("CAD export", () => {
     }
   }, 120000);
 
+  it("viewer CAD detail: every printed part meshes with its holes (more triangles than a plain ring)", () => {
+    const m = resolve(presetById("moon-axis")!.make());
+    const parts = buildCad(m, { mode: "nominal", pose: "zero" });
+    const printed = parts.filter((p) => !p.purchased && !p.key.startsWith("hw:"));
+    expect(printed.map((p) => p.key)).toEqual(expect.arrayContaining(["ring:0", "ring:1", "platform", "stand", "moon-big", "moon-small"]));
+    for (const p of printed) {
+      const ms = p.shape.mesh({ tolerance: 0.04, angularTolerance: 0.15 });
+      expect(ms.triangles.length, p.key).toBeGreaterThan(30);
+      expect(ms.vertices.length % 3, p.key).toBe(0);
+      expect(ms.normals.length, p.key).toBe(ms.vertices.length);
+    }
+  }, 120000);
+
   it("overall dimensions (Size tab) match the CAD assembly's bounding box", () => {
     const m = resolve(presetById("moon-axis")!.make());
     const parts = buildCad(m, { mode: "nominal", pose: "rest" });

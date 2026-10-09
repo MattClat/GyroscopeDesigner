@@ -1,7 +1,8 @@
 import { Canvas } from "@react-three/fiber";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { overallDimensions } from "../engine/dimensions";
 import { runSweepTest } from "../store/sweepRunner";
+import { requestPreview, usePreview } from "../store/previewRunner";
 import { jointSpecRef } from "../engine/drc";
 import type { GyroDesign } from "../model/schema";
 import { useStore } from "../store/designStore";
@@ -33,6 +34,12 @@ function Toggle({ on, onClick, children, title }: { on: boolean; onClick: () => 
 }
 
 export function Viewport() {
+  const previewDesign = useStore((s) => s.design);
+  const cadDetailOn = useStore((s) => s.view.cadDetail);
+  const preview = usePreview();
+  useEffect(() => {
+    if (cadDetailOn) requestPreview(previewDesign);
+  }, [previewDesign, cadDetailOn]);
   const view = useStore((s) => s.view);
   const setView = useStore((s) => s.setView);
   const update = useStore((s) => s.update);
@@ -72,6 +79,13 @@ export function Viewport() {
           <Toggle on={view.showEnvelopes} onClick={() => setView((s) => ({ showEnvelopes: !s.showEnvelopes }))} title="Swept envelopes as translucent spheres">Envelopes</Toggle>
           <Toggle on={view.showCG} onClick={() => setView((s) => ({ showCG: !s.showCG }))} title="Subassembly centers of gravity">CG</Toggle>
           <Toggle on={view.showAxes} onClick={() => setView((s) => ({ showAxes: !s.showAxes }))}>Axes</Toggle>
+          <Toggle
+            on={view.cadDetail}
+            onClick={() => setView((s) => ({ cadDetail: !s.cadDetail }))}
+            title="Show the exported CAD parts: pin holes, bushing pockets and crush ribs (built in the background after each edit)"
+          >
+            {view.cadDetail && preview.status === "building" ? "Detail…" : "Detail"}
+          </Toggle>
           <Toggle on={view.showLabels} onClick={() => setView((s) => ({ showLabels: !s.showLabels }))} title="Label the hardware at each pivot (hover a label to highlight its parts)">
             Labels
           </Toggle>
