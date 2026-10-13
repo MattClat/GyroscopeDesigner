@@ -46,7 +46,7 @@ npm run build             # production build in dist/
 npm run serve             # serve dist/ with the release server
 ```
 
-The dev server ignores `release/`, `blender/`, `scratch/` and `dist/`. Watching the freshly packaged
+The dev server ignores `release/`, `scratch/` and `dist/`. Watching the freshly packaged
 release while the antivirus scanned it crashed the dev server with `EBUSY`.
 
 - Node 24, npm 11. The project lives at `C:\dev\GyroscopeDesigner` (not on Google Drive, see lessons).
