@@ -1,7 +1,7 @@
 {
   "name": "gyroscope-designer",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:stress": "vitest run --config vitest.stress.config.ts",
     "typecheck": "tsc -b --noEmit",
     "report": "vitest run tests/report.test.ts",
     "package": "npm run build && node scripts/package.mjs",

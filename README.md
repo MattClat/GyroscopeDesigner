@@ -1,5 +1,7 @@
 # Gimbal Gyroscope Designer
 
+**Version 1.0** (October 2026). See section 6 for what's built and what was left for later.
+
 A browser app for designing a nested-ring (gimbal) gyroscope sculpture that holds a 40 mm ping pong ball
 on a self-leveling platform. It sizes every ring, pin, bushing pocket and stand from real hardware
 dimensions and print tolerances, checks that the design will print, assemble and turn without binding,
@@ -40,11 +42,16 @@ Double-click the .bat:
 ```bash
 npm install
 npx vite --port 5173      # dev server -> http://localhost:5173
-npm test                  # engine, meshes, crescents, assembly guide, CAD via OpenCascade WASM
+npm test                  # 91 tests, ~45 s: engine, meshes, crescents, assembly guide, CAD via OpenCascade WASM
+npm run test:stress       # ~1.5 min: hundreds of random designs through the engine, 25 through the CAD export
 npm run typecheck
 npm run build             # production build in dist/
 npm run serve             # serve dist/ with the release server
 ```
+
+The stress tests (`tests/stress/`, their own `vitest.stress.config.ts`) fail on crashes, NaN, joints
+resting past their stops, quick fixes that crash, export warnings and invalid parts. `SEED`, `N` and
+`N_CAD` vary the run.
 
 The dev server ignores `release/`, `scratch/` and `dist/`. Watching the freshly packaged
 release while the antivirus scanned it crashed the dev server with `EBUSY`.
@@ -343,8 +350,13 @@ Locked joints add info notes about gluing and how many axes still self-level.
 | 5 Physics | Static balance, rest pose and periods only. **Not yet:** articulated-body simulation with friction, flick, spin-down |
 | 6 Presets and polish | Presets, undo/redo, share URL, snapshots, panels done. **Not yet:** snapshot comparison, measure tool |
 
-Added beyond the spec: crescent rings, eccentric crescents, the moon-on-axis layout, ring locking,
-swing-limit fitting, the Size tab, collapsible panels.
+Added beyond the spec:
+- crescent rings, eccentric crescents and the moon-on-axis layout;
+- ring locking and swing-limit fitting;
+- the double-cup seat;
+- the Size tab and collapsible panels;
+- hardware labels, hatched section cuts, and the CAD detail view;
+- the portable release folder.
 
 ---
 
@@ -483,6 +495,7 @@ swing-limit fitting, the Size tab, collapsible panels.
     rest-pose and quick-fix bugs above.
   - Building 110 random designs through OpenCascade found the corrupted flat-tube rings, which the
     hand-picked tests missed.
+  - Both are kept as `npm run test:stress`; run it after engine or CAD changes.
 
 ---
 
