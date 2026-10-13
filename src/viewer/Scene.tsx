@@ -816,13 +816,18 @@ function HwCallout({ l, hot, expanded, setHot }: { l: HwLabel; hot: boolean; exp
   const ref = useRef<THREE.Group>(null);
   const card = useRef<HTMLDivElement>(null);
   const camera = useThree((s) => s.camera);
+  const size = useThree((s) => s.size);
   const side = useRef(0);
   useFrame(() => {
     const g = ref.current;
     if (!g || !card.current) return;
     const a = new THREE.Vector3(...l.anchor).applyMatrix4(g.matrixWorld).project(camera);
     const b = new THREE.Vector3(...end).applyMatrix4(g.matrixWorld).project(camera);
-    const s = b.x >= a.x ? 1 : -1;
+    // which way the leader points on screen, in pixels. When it points nearly at the camera this is
+    // close to zero and its sign flips every frame as the view drifts, so only switch sides once the
+    // leader clearly points the other way (hysteresis)
+    const dx = ((b.x - a.x) * size.width) / 2;
+    const s = side.current === 0 ? (dx >= 0 ? 1 : -1) : dx * side.current < -12 ? -side.current : side.current;
     if (s !== side.current) {
       side.current = s;
       card.current.style.transform = s > 0 ? "translate(6px, -50%)" : "translate(calc(-100% - 6px), -50%)";
