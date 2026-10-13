@@ -12,18 +12,48 @@ built, what differs from the spec, and the lessons learned along the way.
 
 ## 1. Quick start
 
+### Just use it (portable app, like ComfyUI's Windows build)
+
+```bash
+npm run package           # -> release/Gyroscope Designer/
+```
+
+The release folder contains:
+- `Start Gyroscope Designer.bat`
+- `server.mjs`, a zero-dependency static server (`scripts/server.mjs`)
+- `node.exe`, copied from the installed Node so the folder runs on a PC without Node
+- `app/`, the built app
+- `README.txt`
+
+Double-click the .bat:
+- A console window starts the server on `http://localhost:5173` and opens the browser. Closing the
+  window stops it. If the port is already in use, it just opens the browser.
+- The folder holds only the built app, with no source and nothing else from the project folder, so it
+  can be copied anywhere.
+- Re-run `npm run package` after changes to update it. It's about 115 MB, mostly `node.exe`;
+  `node scripts/package.mjs --no-node` leaves that out.
+- The address is the same as the dev server's, so designs saved in the browser and an antivirus
+  exception for `http://localhost:5173/*` carry over.
+
+### Develop
+
 ```bash
 npm install
 npx vite --port 5173      # dev server -> http://localhost:5173
-npm test                  # 61 tests (engine, meshes, crescents, CAD via OpenCascade WASM)
+npm test                  # engine, meshes, crescents, assembly guide, CAD via OpenCascade WASM
 npm run typecheck
 npm run build             # production build in dist/
+npm run serve             # serve dist/ with the release server
 ```
+
+The dev server ignores `release/`, `blender/`, `scratch/` and `dist/`. Watching the freshly packaged
+release while the antivirus scanned it crashed the dev server with `EBUSY`.
 
 - Node 24, npm 11. The project lives at `C:\dev\GyroscopeDesigner` (not on Google Drive, see lessons).
 - If the page loads blank, check the browser console for a **403 on `node_modules/.vite/deps/...`**. Avast
   WebShield has flagged the `@react-three/drei` bundle on localhost before; an exception for
-  `http://localhost:5173` fixes it.
+  `http://localhost:5173/*` fixes it. The bundle's file name changes when Vite re-optimizes
+  dependencies, so use the wildcard; Web Shield may need toggling off and on to pick it up.
 - The first load after adding a dependency can reload itself once while Vite pre-bundles. That's normal.
 
 ---
