@@ -134,114 +134,116 @@ export function Viewport() {
         </div>
       </div>
 
-      <div className={`vp-joints ${showJoints ? "" : "collapsed"}`}>
-        <div className="vp-joints-head" onClick={() => setShowJoints(!showJoints)}>
-          <span>Joint angles</span>
-          <span className="muted">{showJoints ? "▾" : "▸"}</span>
-        </div>
-        {showJoints && (
-          <>
-            <div className="seg">
-              {(["initial", "rest", "zero"] as const).map((p) => (
-                <button key={p} className={view.poseMode === p ? "on" : ""} onClick={() => setView(() => ({ poseMode: p, angles: [] }))}>
-                  {p === "initial" ? "Initial" : p === "rest" ? "Rest (gravity)" : "Zero"}
-                </button>
-              ))}
-            </div>
-            {model.joints.map((jt, i) => {
-              const frame = jt.config === "frame";
-              const locked = jt.type === "fixed";
-              const lo = jt.limits?.min ?? -180;
-              const hi = jt.limits?.max ?? 180;
-              return (
-                <div key={i} className={`joint-row ${locked ? "locked" : ""}`}>
-                  <span className="jl" title={jt.label}>
-                    {jt.label.split(" → ")[1]}
-                  </span>
-                  <input
-                    type="range"
-                    min={locked ? -180 : lo}
-                    max={locked ? 180 : hi}
-                    step={1}
-                    disabled={frame}
-                    value={angles[i] ?? 0}
-                    title={locked ? "Locked: drag to move the lock position" : undefined}
-                    onChange={(e) => {
-                      const v = +e.target.value;
-                      if (locked) update((d) => void (jointSpecRef(d as GyroDesign, i).initialAngle = v), `lock${i}`);
-                      else {
-                        const next = [...angles];
-                        next[i] = v;
-                        setView(() => ({ poseMode: "custom", angles: next, satAngles }));
-                      }
-                    }}
-                  />
-                  <span className="jv">{frame ? "frame" : `${(angles[i] ?? 0).toFixed(0)}°`}</span>
-                  {!frame && (
+      {mode !== "assemble" && (
+        <div className={`vp-joints ${showJoints ? "" : "collapsed"}`}>
+          <div className="vp-joints-head" onClick={() => setShowJoints(!showJoints)}>
+            <span>Joint angles</span>
+            <span className="muted">{showJoints ? "▾" : "▸"}</span>
+          </div>
+          {showJoints && (
+            <>
+              <div className="seg">
+                {(["initial", "rest", "zero"] as const).map((p) => (
+                  <button key={p} className={view.poseMode === p ? "on" : ""} onClick={() => setView(() => ({ poseMode: p, angles: [] }))}>
+                    {p === "initial" ? "Initial" : p === "rest" ? "Rest (gravity)" : "Zero"}
+                  </button>
+                ))}
+              </div>
+              {model.joints.map((jt, i) => {
+                const frame = jt.config === "frame";
+                const locked = jt.type === "fixed";
+                const lo = jt.limits?.min ?? -180;
+                const hi = jt.limits?.max ?? 180;
+                return (
+                  <div key={i} className={`joint-row ${locked ? "locked" : ""}`}>
+                    <span className="jl" title={jt.label}>
+                      {jt.label.split(" → ")[1]}
+                    </span>
+                    <input
+                      type="range"
+                      min={locked ? -180 : lo}
+                      max={locked ? 180 : hi}
+                      step={1}
+                      disabled={frame}
+                      value={angles[i] ?? 0}
+                      title={locked ? "Locked: drag to move the lock position" : undefined}
+                      onChange={(e) => {
+                        const v = +e.target.value;
+                        if (locked) update((d) => void (jointSpecRef(d as GyroDesign, i).initialAngle = v), `lock${i}`);
+                        else {
+                          const next = [...angles];
+                          next[i] = v;
+                          setView(() => ({ poseMode: "custom", angles: next, satAngles }));
+                        }
+                      }}
+                    />
+                    <span className="jv">{frame ? "frame" : `${(angles[i] ?? 0).toFixed(0)}°`}</span>
+                    {!frame && (
+                      <LockButton
+                        locked={locked}
+                        onClick={() =>
+                          update((d) => {
+                            const spec = jointSpecRef(d as GyroDesign, i);
+                            if (locked) spec.type = spec.limits ? "limited" : "revolute";
+                            else {
+                              spec.type = "fixed";
+                              spec.initialAngle = Math.round(angles[i] ?? 0);
+                            }
+                          })
+                        }
+                      />
+                    )}
+                  </div>
+                );
+              })}
+              {(model.moon?.crescents ?? []).map((c, i) => {
+                const locked = c.type === "fixed";
+                const lo = c.limits?.min ?? -180;
+                const hi = c.limits?.max ?? 180;
+                return (
+                  <div key={c.id} className={`joint-row ${locked ? "locked" : ""}`}>
+                    <span className="jl" title={`${c.name} on the anchor axis`}>
+                      {c.name}
+                    </span>
+                    <input
+                      type="range"
+                      min={locked ? -180 : lo}
+                      max={locked ? 180 : hi}
+                      step={1}
+                      value={satAngles[i] ?? 0}
+                      title={locked ? "Locked: drag to move the lock position" : undefined}
+                      onChange={(e) => {
+                        const v = +e.target.value;
+                        if (locked) update((d) => void (d.moon![c.key].initialAngle = v), `slock${i}`);
+                        else {
+                          const next = [...satAngles];
+                          next[i] = v;
+                          setView(() => ({ poseMode: "custom", angles, satAngles: next }));
+                        }
+                      }}
+                    />
+                    <span className="jv">{`${(satAngles[i] ?? 0).toFixed(0)}°`}</span>
                     <LockButton
                       locked={locked}
                       onClick={() =>
                         update((d) => {
-                          const spec = jointSpecRef(d as GyroDesign, i);
+                          const spec = d.moon![c.key];
                           if (locked) spec.type = spec.limits ? "limited" : "revolute";
                           else {
                             spec.type = "fixed";
-                            spec.initialAngle = Math.round(angles[i] ?? 0);
+                            spec.initialAngle = Math.round(satAngles[i] ?? 0);
                           }
                         })
                       }
                     />
-                  )}
-                </div>
-              );
-            })}
-            {(model.moon?.crescents ?? []).map((c, i) => {
-              const locked = c.type === "fixed";
-              const lo = c.limits?.min ?? -180;
-              const hi = c.limits?.max ?? 180;
-              return (
-                <div key={c.id} className={`joint-row ${locked ? "locked" : ""}`}>
-                  <span className="jl" title={`${c.name} on the anchor axis`}>
-                    {c.name}
-                  </span>
-                  <input
-                    type="range"
-                    min={locked ? -180 : lo}
-                    max={locked ? 180 : hi}
-                    step={1}
-                    value={satAngles[i] ?? 0}
-                    title={locked ? "Locked: drag to move the lock position" : undefined}
-                    onChange={(e) => {
-                      const v = +e.target.value;
-                      if (locked) update((d) => void (d.moon![c.key].initialAngle = v), `slock${i}`);
-                      else {
-                        const next = [...satAngles];
-                        next[i] = v;
-                        setView(() => ({ poseMode: "custom", angles, satAngles: next }));
-                      }
-                    }}
-                  />
-                  <span className="jv">{`${(satAngles[i] ?? 0).toFixed(0)}°`}</span>
-                  <LockButton
-                    locked={locked}
-                    onClick={() =>
-                      update((d) => {
-                        const spec = d.moon![c.key];
-                        if (locked) spec.type = spec.limits ? "limited" : "revolute";
-                        else {
-                          spec.type = "fixed";
-                          spec.initialAngle = Math.round(satAngles[i] ?? 0);
-                        }
-                      })
-                    }
-                  />
-                </div>
-              );
-            })}
-            <div className="hint">Shift-drag a ring to turn it · click a part to select</div>
-          </>
-        )}
-      </div>
+                  </div>
+                );
+              })}
+              <div className="hint">Shift-drag a ring to turn it · click a part to select</div>
+            </>
+          )}
+        </div>
+      )}
 
       <div className="vp-status">
         overall {dims.size.map((x) => x.toFixed(0)).join(" × ")} mm ({dims.size.map((x) => (x / 25.4).toFixed(1)).join(" × ")} in) · Ø{model.outerDiameter.toFixed(1)} mm · {model.totalMass.toFixed(0)} g · resolve {model.resolveMs.toFixed(1)} ms

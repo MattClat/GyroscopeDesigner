@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { assemblySequence } from "../engine/assembly";
+import { assemblySequence, type NeedItem } from "../engine/assembly";
 import { readme } from "../engine/report";
 import { deleteSnapshot, downloadText, loadSnapshots, saveSnapshot, shareUrl, useStore, type Snapshot } from "../store/designStore";
 import { exportCad, type CadExportKind } from "../store/cadRunner";
@@ -7,53 +7,99 @@ import { runSweepTest } from "../store/sweepRunner";
 import { bomCsv } from "./RightPanel";
 import { saveJson } from "./TopBar";
 
+const NEED_COLOR: Record<NeedItem["kind"], string> = {
+  printed: "#8fa3b8",
+  bronze: "#b98a4b",
+  steel: "#c9ced6",
+  brass: "#d4b052",
+  other: "#6f7a87",
+};
+
 export function AssemblePanel() {
   const model = useStore((s) => s.model);
   const step = useStore((s) => s.assembleStep);
   const setStep = useStore((s) => s.setAssembleStep);
   const steps = useMemo(() => assemblySequence(model), [model]);
   const cur = Math.min(step, steps.length - 1);
+  const s = steps[cur];
+  // left / right arrow keys step through the guide (not while typing)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "ArrowRight") setStep(Math.min(steps.length - 1, cur + 1));
+      if (e.key === "ArrowLeft") setStep(Math.max(0, cur - 1));
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [cur, steps.length, setStep]);
   return (
-    <div className="panel left mode-panel">
-      <div className="mode-head">
-        <h3>Assembly sequence</h3>
-        <div className="muted">Inside-out. Only bushings are pressed, on the bench, before nesting.</div>
+    <div className="panel left mode-panel asm">
+      <div className="asm-head">
+        <h3>Assembly guide</h3>
+        <span className="muted">
+          Step {cur + 1} of {steps.length}
+        </span>
       </div>
-      <div className="stepper">
-        <button className="chip" disabled={cur === 0} onClick={() => setStep(cur - 1)}>
-          ◀ Prev
+      <div className="asm-nav">
+        <button className="chip" disabled={cur === 0} onClick={() => setStep(cur - 1)} title="Previous step (←)">
+          ◀ Back
         </button>
-        <input type="range" min={0} max={steps.length - 1} value={cur} onChange={(e) => setStep(+e.target.value)} />
-        <button className="chip" disabled={cur === steps.length - 1} onClick={() => setStep(cur + 1)}>
+        <div className="asm-dots">
+          {steps.map((x, i) => (
+            <button key={i} className={i === cur ? "on" : i < cur ? "done" : ""} onClick={() => setStep(i)} title={`${i + 1}. ${x.title}`} aria-label={`Step ${i + 1}: ${x.title}`} />
+          ))}
+        </div>
+        <button className="chip primary" disabled={cur === steps.length - 1} onClick={() => setStep(cur + 1)} title="Next step (→)">
           Next ▶
         </button>
       </div>
-      <ol className="steps">
-        {steps.map((s, i) => (
+
+      <div className="asm-card">
+        <div className="asm-title">
+          <span className="asm-num">{cur + 1}</span>
+          {s.title}
+        </div>
+        <div className="asm-goal">{s.goal}</div>
+        {s.need.length > 0 && (
+          <>
+            <div className="card-sub">You need</div>
+            <ul className="asm-need">
+              {s.need.map((n, k) => (
+                <li key={k}>
+                  <i style={{ background: NEED_COLOR[n.kind] }} />
+                  <b>{n.qty} ×</b> {n.text}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        <div className="card-sub">How</div>
+        <ol className="asm-actions">
+          {s.actions.map((t, k) => (
+            <li key={k}>{t}</li>
+          ))}
+        </ol>
+        {s.check && (
+          <div className="asm-check">
+            <span>✓</span>
+            {s.check}
+          </div>
+        )}
+      </div>
+
+      <div className="card-sub">All steps</div>
+      <ol className="asm-list">
+        {steps.map((x, i) => (
           <li key={i} className={i === cur ? "on" : i < cur ? "done" : ""} onClick={() => setStep(i)}>
-            <div className="step-title">{s.title}</div>
-            {i === cur && (
-              <>
-                <ul>
-                  {s.detail.map((t, k) => (
-                    <li key={k}>{t}</li>
-                  ))}
-                </ul>
-                <div className="hw-counts">
-                  {Object.entries(s.hardware)
-                    .filter(([, v]) => v > 0)
-                    .map(([k, v]) => (
-                      <span key={k} className="badge muted">
-                        {v} {k}
-                      </span>
-                    ))}
-                </div>
-              </>
-            )}
+            <span className="asm-li-num">{i < cur ? "✓" : i + 1}</span>
+            {x.title}
           </li>
         ))}
       </ol>
-      <div className="note">Printable jigs (press anvils, pin drift guide, assembly cradle) and the PDF instructions come with milestone 4.</div>
+      <div className="note">
+        The view shows only what this step needs: new hardware glows orange and slides into place; parts from earlier steps are faded. Use ← / → to step through.
+      </div>
     </div>
   );
 }

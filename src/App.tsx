@@ -88,7 +88,7 @@ export default function App() {
         <Viewport />
         {rightOpen ? (
           <div className="side right">
-            <RightPanel key={mode} initial={mode === "simulate" ? "mass" : "drc"} />
+            <RightPanel key={mode} initial={mode === "simulate" ? "mass" : mode === "assemble" ? "bom" : "drc"} />
             <button className="edge-tab right" onClick={() => setRightOpen(false)} title="Hide checks (])" aria-label="Hide checks">
               <Chevron dir="right" />
             </button>

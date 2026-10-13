@@ -49,6 +49,7 @@ npm run build             # production build in dist/
 | `Ctrl+S` | Save design JSON |
 | `[` `]` | Hide/show the left / right panel |
 | Shift-drag a ring | Turn its joint in the viewport |
+| `←` `→` | Previous / next step (Assemble mode) |
 
 ### Workflow
 
@@ -65,6 +66,30 @@ npm run build             # production build in dist/
    button: lock a ring at its current angle, then drag the amber slider to move the lock position.
 6. Check the **Size** tab for overall dimensions (mm and inches).
 7. **Export** mode: download the full package or `assembly.step`.
+8. **Assemble** mode: a step-by-step build guide for the printed parts and hardware (below).
+
+### Assembly guide (Assemble mode)
+
+The guide is built from the resolved design (`src/engine/assembly.ts`), so it always matches the
+hardware.
+
+- **The steps:**
+  1. lay out the parts (full list of printed parts and hardware);
+  2. press in every bushing on the bench;
+  3. add the ballast, if any;
+  4. fit the rings together, inside-out;
+  5. hang Ring A (and, on the moon layout, the crescents) on the stand;
+  6. add the ball (and the top cup);
+  7. final checks.
+- **Each step lists** what it needs (with sizes), numbered actions and a check. Actions are specific to
+  each joint type (captured, glued, cantilever, washers, locked joints) and to how the child ring fits
+  into its parent (coplanar, turned 90°, or through a C opening).
+- **The 3D view shows only that step.**
+  - Hardware from later steps is hidden.
+  - This step's hardware glows orange and slides into place, showing through the printed parts.
+  - Parts not worked on are faded, and the ring being fitted lowers into place.
+  - This step's pivot callouts are shown expanded.
+- **Navigation:** `←` / `→`, the dots, or the step list. The right panel opens on the BOM.
 
 ### Viewport
 
@@ -284,7 +309,7 @@ Locked joints add info notes about gluing and how many axes still self-level.
 | 1 Resolver and DRC | Done, with unit tests against hand calculations |
 | 2 Geometry and viewer | Viewer done; B-rep solids done in the CAD exporter. **Not yet:** fit coupon, test joint, teardrop holes |
 | 3 STEP and print export | STEP assembly, per-part STEP and STL done. **Not yet:** 3MF plates with AMS colors, true STEP instancing (shared definitions), STEP re-import validation |
-| 4 Assembly planner | Sequence and step viewer done. **Not yet:** jigs (press anvils, drift guide, cradle, lock-angle jig), PDF instructions |
+| 4 Assembly planner | Step-by-step guide with per-step parts, actions, checks and animated hardware done. **Not yet:** printable jigs (press anvils, drift guide, cradle, lock-angle jig), PDF instructions |
 | 5 Physics | Static balance, rest pose and periods only. **Not yet:** articulated-body simulation with friction, flick, spin-down |
 | 6 Presets and polish | Presets, undo/redo, share URL, snapshots, panels done. **Not yet:** snapshot comparison, measure tool |
 
@@ -371,6 +396,10 @@ swing-limit fitting, the Size tab, collapsible panels.
     resets it.
   - Each part needs its own render order: part, then its stencil passes, then its cap. The Canvas must
     be created with `stencil: true`.
+- **Flipping `transparent` on a live three.js material needs a recompile.** "Opaque" is a shader define,
+  so a material compiled opaque ignores a later `transparent: true` and its opacity. Fading (the
+  assembly guide, x-ray) did nothing until `needsUpdate` was set when transparency changes
+  (`recompileOnTransparency`).
 - **React props that stop being passed are not reset.** A highlight that sets `depthTest: false` must
   pass `depthTest: true` again when it ends, or the part stays see-through.
 

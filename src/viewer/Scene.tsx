@@ -3,7 +3,7 @@ import { useFrame, useThree, type ThreeEvent } from "@react-three/fiber";
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
-import { assemblySequence } from "../engine/assembly";
+import { assemblySequence, type HwKind } from "../engine/assembly";
 import { CONFIG_LABEL } from "../engine/joints";
 import { bodyTransforms, chainOf } from "../engine/kinematics";
 import { buildCollisionBodies, collisionsAtPose } from "../engine/sweep";
@@ -29,7 +29,11 @@ interface PartMesh {
   explodeDir?: Vec3;
   /** the pivot this piece belongs to (hardware, pads, caps): highlighted with its label */
   pivot?: string;
+  /** assembly guide: which step puts this piece in (hardware of a pivot, or a tagged printed extra) */
+  asm?: { pivot: string; kind: HwKind } | { tag: string };
 }
+
+const HW_PIECE = /-(bush\d+|pin|cap|collar|washer)$/;
 
 /** Callout naming the hardware at one pivot, drawn in the frame of the body that holds it. */
 export interface HwLabel {
@@ -229,22 +233,24 @@ function buildParts(m: ResolvedModel) {
         kind: "printed",
         color: pc,
         partId: "platform",
-        ...(pc0.part === "top" ? { explodeDir: u } : {}),
+        ...(pc0.part === "top" ? { explodeDir: u, asm: { tag: "top-cup" } } : {}),
       }),
     );
   else pb.push({ key: "seat", geometry: axialCylinder(u, pl.seat.z0, pl.seat.z1, pl.seat.outerR, pl.seat.innerR), kind: "printed", color: pc, partId: "platform" });
   pb.push({ key: "plate", geometry: axialCylinder(u, pl.plate.z0, pl.plate.z1, pl.plate.r), kind: "printed", color: pc, partId: "platform" });
   if (pl.topSeat) {
     const tp = pl.topSeat.plate;
-    pb.push({ key: "top-plate", geometry: axialCylinder(u, tp.z0, tp.z1, tp.r), kind: "printed", color: pc, partId: "platform", explodeDir: u });
+    pb.push({ key: "top-plate", geometry: axialCylinder(u, tp.z0, tp.z1, tp.r), kind: "printed", color: pc, partId: "platform", explodeDir: u, asm: { tag: "top-cup" } });
   }
   if (pl.pocket) {
     pb.push({ key: "pocket", geometry: axialCylinder(u, pl.pocket.z0, pl.pocket.z1, pl.pocket.r + pl.pocket.wall, pl.pocket.r), kind: "printed", color: pc, partId: "platform" });
-    pb.push({ key: "pocket-cover", geometry: axialCylinder(u, pl.pocket.z0, pl.pocket.z0 + 1, pl.pocket.r + pl.pocket.wall), kind: "printed", color: pc, partId: "platform" });
-    if (pl.ballast.mass > 0.05) pb.push({ key: "ballast", geometry: axialCylinder(u, pl.pocket.z0 + 1, pl.pocket.z1 - 0.3, pl.pocket.r - 0.3), kind: "ballast", color: "#3b3f45", partId: "platform" });
+    const down = scale(u, -1);
+    pb.push({ key: "pocket-cover", geometry: axialCylinder(u, pl.pocket.z0, pl.pocket.z0 + 1, pl.pocket.r + pl.pocket.wall), kind: "printed", color: pc, partId: "platform", explodeDir: down, asm: { tag: "ballast" } });
+    if (pl.ballast.mass > 0.05)
+      pb.push({ key: "ballast", geometry: axialCylinder(u, pl.pocket.z0 + 1, pl.pocket.z1 - 0.3, pl.pocket.r - 0.3), kind: "ballast", color: "#3b3f45", partId: "platform", explodeDir: down, asm: { tag: "ballast" } });
   }
   [...pl.prongs, ...pl.spokes, ...pl.arms].forEach((s, i) =>
-    pb.push({ key: `rod${i}`, geometry: cylinderBetween(s.from, s.to, s.r, 0, 16), kind: "printed", color: pc, partId: "platform", ...(s.top ? { explodeDir: u } : {}) }),
+    pb.push({ key: `rod${i}`, geometry: cylinderBetween(s.from, s.to, s.r, 0, 16), kind: "printed", color: pc, partId: "platform", ...(s.top ? { explodeDir: u, asm: { tag: "top-cup" } } : {}) }),
   );
   if (design.platform.mount === "joint") {
     for (const pv of m.joints[m.rings.length].pivots)
@@ -259,12 +265,27 @@ function buildParts(m: ResolvedModel) {
     stand.push({ key: `stand${i}`, geometry: standPrimitiveGeometry(p, m.stand.armWidth), kind: "printed", color: sc, partId: "stand" }),
   );
   // tag every pivot piece with its pivot, for highlighting from the labels
+  for (const p of [...bodies.flat(), ...sats.flat(), ...stand]) {
+    const hm = HW_PIECE.exec(p.key);
+    if (hm) p.asm = { pivot: p.key.slice(0, hm.index), kind: (hm[1].startsWith("bush") ? "bush" : hm[1]) as HwKind };
+  }
   for (const p of [...bodies.flat(), ...sats.flat(), ...stand])
     if (PIVOT_PIECE.test(p.key)) {
       const k = p.key.replace(PIVOT_PIECE, "");
       p.pivot = pivotAlias.get(k) ?? k;
     }
   return { bodies, stand, sats, ballPart, ballBody: pl.body, labels };
+}
+
+/**
+ * three.js compiles opaque and transparent materials differently ("opaque" is a shader define), so
+ * flipping `transparent` on a live material (fading, x-ray, highlight) needs a recompile to show.
+ */
+function recompileOnTransparency(m: THREE.Material) {
+  if (m.userData.wasTransparent !== m.transparent) {
+    if (m.userData.wasTransparent !== undefined) m.needsUpdate = true;
+    m.userData.wasTransparent = m.transparent;
+  }
 }
 
 function materialProps(kind: Kind, color: string, xray: boolean, clip: THREE.Plane[], dim: boolean) {
@@ -327,11 +348,33 @@ export function Scene() {
   const cadParts = (keys: string[], partId: string): PartMesh[] =>
     keys.flatMap((k) => {
       const c = cadGeoms.get(k);
-      return c ? [{ key: `cad-${k}`, geometry: c.geometry, kind: "printed" as const, color: c.color, partId }] : [];
+      if (!c) return [];
+      const up = model.platform.up;
+      const extra: Partial<PartMesh> =
+        k === "platform-top" ? { explodeDir: up, asm: { tag: "top-cup" } } : k === "ballast-cover" ? { explodeDir: scale(up, -1), asm: { tag: "ballast" } } : {};
+      return [{ key: `cad-${k}`, geometry: c.geometry, kind: "printed" as const, color: c.color, partId, ...extra }];
     });
   const collisionBodies = useMemo(() => (view.animateSweep ? buildCollisionBodies(model, 1.6) : null), [model, view.animateSweep]);
   const steps = useMemo(() => (mode === "assemble" ? assemblySequence(model) : null), [model, mode]);
-  const st = steps ? steps[Math.min(step, steps.length - 1)] : null;
+  const cur = steps ? Math.min(step, steps.length - 1) : 0;
+  const st = steps ? steps[cur] : null;
+  // which step puts each piece in: hardware by pivot + kind, printed extras by tag
+  const installStep = useMemo(() => {
+    const map = new Map<string, number>();
+    steps?.forEach((x, i) => {
+      for (const ins of x.install) for (const k of ins.kinds) if (!map.has(`${ins.pivot}|${k}`)) map.set(`${ins.pivot}|${k}`, i);
+      for (const t of x.installTags) if (!map.has(`#${t}`)) map.set(`#${t}`, i);
+    });
+    return map;
+  }, [steps]);
+  /** hidden (a later step), installing (this step) or in place */
+  const asmState = (p: PartMesh): "hidden" | "installing" | "placed" => {
+    if (!st || !p.asm) return "placed";
+    const i = installStep.get("tag" in p.asm ? `#${p.asm.tag}` : `${p.asm.pivot}|${p.asm.kind}`);
+    if (i === undefined || i < cur) return "placed";
+    return i === cur ? "installing" : "hidden";
+  };
+  const installing = useRef<Set<string>>(new Set());
 
   useEffect(
     () => () => {
@@ -365,7 +408,7 @@ export function Scene() {
   const standRef = useRef<THREE.Group | null>(null);
   const hwRefs = useRef<Map<string, { mesh: THREE.Object3D; dir: Vec3; base: THREE.Vector3 }>>(new Map());
   const matRefs = useRef<Map<string, THREE.MeshStandardMaterial[]>>(new Map());
-  const anim = useRef({ t: 0, explode: 0, lift: 0, step: -1, lastHits: "" });
+  const anim = useRef({ t: 0, explode: 0, lift: 0, step: -1, lastHits: "", install: 0 });
   const hitIds = useRef<Set<string>>(new Set());
 
   useFrame((_, dt) => {
@@ -386,11 +429,12 @@ export function Scene() {
       }
     }
     const X = bodyTransforms(chain, ang.map((x) => x * DEG));
-    const exTarget = mode === "assemble" ? (st && st.title.startsWith("Prepare") ? 1 : 0) : view.exploded;
+    const exTarget = mode === "assemble" ? (st?.explode ?? 0) : view.exploded;
     a.explode += (exTarget - a.explode) * Math.min(1, dt * 6);
     // the body being inserted at this assembly step starts lifted and lowers into place
     if (a.step !== step) {
       a.step = step;
+      a.install = 0;
       a.lift = st?.moving != null ? 1 : 0;
     }
     a.lift = Math.max(0, a.lift - dt * 0.5);
@@ -413,8 +457,12 @@ export function Scene() {
       const d = a.explode * c.side * 25; // exploded: slide out along the axis
       g.position.set(A[0] * d, A[3] * d, H + A[6] * d);
     });
-    for (const { mesh, dir, base } of hwRefs.current.values()) {
-      const d = a.explode * 14;
+    a.install += dt;
+    const cycle = a.install % 3.2;
+    const k = Math.min(1, cycle / 1.3);
+    const slide = 26 * (1 - (1 - Math.pow(1 - k, 3))); // ease out, then hold in place
+    for (const [key, { mesh, dir, base }] of hwRefs.current) {
+      const d = a.explode * 14 + (installing.current.has(key) ? slide : 0);
       mesh.position.set(base.x + dir[0] * d, base.y + dir[1] * d, base.z + dir[2] * d);
     }
     // live collision monitor while sweeping
@@ -580,11 +628,17 @@ export function Scene() {
   const renderPart = (p: PartMesh, body: number) => {
     if (view.hardwareOnly && (p.kind === "printed" || p.kind === "cap")) return null;
     if (detail && p.kind === "printed" && !p.key.startsWith("cad-") && cadGeoms.has(cadKeyOf(p.partId))) return null;
-    const dim = !!(st && st.moving !== null && st.moving !== body && body >= 0 && p.kind === "printed");
+    const stage = asmState(p);
+    if (stage === "hidden") return null;
+    if (stage === "installing") installing.current.add(p.key);
+    else installing.current.delete(p.key);
+    // assembly guide: parts not worked on at this step are faded
+    const focused = !st || (body >= 0 ? st.focus.includes(body) : body === -1 ? st.focusStand : st.focusSats);
+    const dim = !!st && !focused && stage !== "installing" && (p.kind === "printed" || p.kind === "ball");
     const props = materialProps(p.kind, p.color, view.xray && p.kind !== "steel" && p.kind !== "bronze" && p.kind !== "brass", clip, dim);
     const metal = p.kind === "steel" || p.kind === "bronze" || p.kind === "brass";
     // a highlighted pivot's hardware glows and shows through the printed parts around it
-    const lit = !!p.pivot && p.pivot === hot && metal;
+    const lit = (!!p.pivot && p.pivot === hot && metal) || (stage === "installing" && metal);
     const capped = capping && stencilMats && !dim;
     let ro = 0;
     if (capped) {
@@ -608,6 +662,7 @@ export function Scene() {
         >
           <meshStandardMaterial
             ref={p.kind === "printed" || p.kind === "cap" ? registerMat(p.partId) : undefined}
+            onUpdate={recompileOnTransparency}
             {...props}
             {...(metal
               ? { emissive: lit ? "#ff8a1f" : "#000000", emissiveIntensity: lit ? 0.9 : 1, depthTest: !lit, transparent: lit, opacity: lit ? 0.92 : 1 }
@@ -623,7 +678,8 @@ export function Scene() {
     view.showLabels &&
     parts.labels
       .filter((l) => l.owner.kind === owner && (owner === "stand" || (l.owner.kind === "body" ? l.owner.b : (l.owner as { i: number }).i) === idx))
-      .map((l) => <HwCallout key={`lbl-${l.key}`} l={l} hot={hot === l.key} setHot={setHot} />);
+      .filter((l) => !st || st.labels.includes(l.key))
+      .map((l) => <HwCallout key={`lbl-${l.key}`} l={l} hot={hot === l.key} expanded={!!st} setHot={setHot} />);
 
   const OD = model.outerDiameter;
   const Xpose = useMemo(() => bodyTransforms(chain, angles.map((x) => x * DEG)), [chain, angles]);
@@ -655,6 +711,7 @@ export function Scene() {
         </group>
       )}
       {showStand &&
+        (!st || st.showSats) &&
         parts.sats.map((list, ci) => (
           <group key={`sat${ci}`} ref={(g) => (satRefs.current[ci] = g)} position={[0, 0, H]}>
             {list.map((p) => renderPart(p, -2))}
@@ -751,7 +808,7 @@ export function Scene() {
 }
 
 /** Leader line out along the pivot axis and a card listing the hardware; the card sits on the side the line points to on screen. */
-function HwCallout({ l, hot, setHot }: { l: HwLabel; hot: boolean; setHot: (k: string | null) => void }) {
+function HwCallout({ l, hot, expanded, setHot }: { l: HwLabel; hot: boolean; expanded?: boolean; setHot: (k: string | null) => void }) {
   const end = add(l.anchor, scale(l.dir, 14));
   const ref = useRef<THREE.Group>(null);
   const card = useRef<HTMLDivElement>(null);
@@ -780,7 +837,7 @@ function HwCallout({ l, hot, setHot }: { l: HwLabel; hot: boolean; setHot: (k: s
           onMouseLeave={() => setHot(null)}
         >
           <div className="hl-title">{l.title}</div>
-          {hot ? (
+          {hot || expanded ? (
             <>
               <div className="hl-sub">{l.sub}</div>
               {l.lines.map((ln, i) => (
