@@ -461,8 +461,11 @@ export function Scene() {
     const cycle = a.install % 3.2;
     const k = Math.min(1, cycle / 1.3);
     const slide = 26 * (1 - (1 - Math.pow(1 - k, 3))); // ease out, then hold in place
+    // the guide spreads the parts but keeps hardware seated in the part it belongs to (only this
+    // step's hardware moves, sliding in); elsewhere the explode slider also pulls hardware out
+    const hwExplode = mode === "assemble" ? 0 : a.explode * 14;
     for (const [key, { mesh, dir, base }] of hwRefs.current) {
-      const d = a.explode * 14 + (installing.current.has(key) ? slide : 0);
+      const d = hwExplode + (installing.current.has(key) ? slide : 0);
       mesh.position.set(base.x + dir[0] * d, base.y + dir[1] * d, base.z + dir[2] * d);
     }
     // live collision monitor while sweeping
