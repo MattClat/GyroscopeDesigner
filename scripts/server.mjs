@@ -59,7 +59,14 @@ async function fileFor(pathname) {
 }
 
 const server = http.createServer(async (req, res) => {
-  const { pathname } = new URL(req.url ?? "/", url);
+  let pathname;
+  try {
+    pathname = new URL(req.url ?? "/", url).pathname;
+  } catch {
+    // a malformed address must not take the server down
+    res.writeHead(400).end("Bad request");
+    return;
+  }
   let f = await fileFor(pathname);
   // single-page app: unknown paths without a file extension get the app itself
   if (!f && !extname(pathname)) f = await fileFor("/index.html");

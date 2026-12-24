@@ -2,9 +2,12 @@ import { useEffect, useMemo, useState } from "react";
 import { assemblySequence, type NeedItem } from "../engine/assembly";
 import { readme } from "../engine/report";
 import { deleteSnapshot, downloadText, loadSnapshots, saveSnapshot, shareUrl, useStore, type Snapshot } from "../store/designStore";
-import { exportCad, type CadExportKind } from "../store/cadRunner";
+import { exportCad, useExport, type CadExportKind } from "../store/cadRunner";
+import { sameGeometry } from "../store/designKey";
+import { migrateDesign } from "../model/schema";
 import { runSweepTest } from "../store/sweepRunner";
 import { bomCsv } from "./RightPanel";
+import { inControl } from "./keys";
 import { saveJson } from "./TopBar";
 
 const NEED_COLOR: Record<NeedItem["kind"], string> = {
@@ -25,8 +28,7 @@ export function AssemblePanel() {
   // left / right arrow keys step through the guide (not while typing)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (inControl(e)) return;
       if (e.key === "ArrowRight") setStep(Math.min(steps.length - 1, cur + 1));
       if (e.key === "ArrowLeft") setStep(Math.max(0, cur - 1));
     };
@@ -111,7 +113,7 @@ export function SimulatePanel() {
     <div className="panel left mode-panel">
       <div className="mode-head">
         <h3>Simulation</h3>
-        <div className="muted">The articulated-body solver with joint friction arrives in milestone 5. What's available now:</div>
+        <div className="muted">How the sculpture settles and balances. There's no motion simulation: this is the resting state.</div>
       </div>
       <div className="card">
         <div className="card-title">Static balance</div>
@@ -143,15 +145,9 @@ export function SimulatePanel() {
         </div>
       </div>
       <div className="card">
-        <div className="card-title">Friction inputs (used by the solver)</div>
-        <div className="muted">
-          μ pin {model.design.simulation.muRadial} · μ thrust {model.design.simulation.muThrust} · edit under Design → Simulation.
-        </div>
-      </div>
-      <div className="card">
         <div className="card-title">Ball retention</div>
         <div>
-          Seat holds to {model.platform.retentionAngle.toFixed(1)}° of tilt; platform rests at {model.restPose.platformTilt.toFixed(1)}°.
+          {model.platform.topSeat ? "The double cup holds the ball at any tilt" : `Seat holds to ${model.platform.retentionAngle.toFixed(1)}° of tilt`}; platform rests at {model.restPose.platformTilt.toFixed(1)}°.
         </div>
       </div>
     </div>
@@ -167,37 +163,30 @@ export function ExportPanel() {
   const load = useStore((s) => s.load);
   const [geom, setGeom] = useState<"compensated" | "nominal">("compensated");
   const [pose, setPose] = useState<"rest" | "zero">("rest");
-  const [busy, setBusy] = useState<string | null>(null);
+  const busy = useExport((s) => s.busy);
   const runCad = (kind: CadExportKind) => {
-    if (busy) return;
-    setBusy("Starting");
-    exportCad(kind, geom, pose, (msg) => setBusy(msg)).finally(() => setBusy(null));
+    void exportCad(kind, geom, pose);
   };
   const [snaps, setSnaps] = useState<Snapshot[]>([]);
   const [snapName, setSnapName] = useState("");
   useEffect(() => {
     loadSnapshots().then(setSnaps);
   }, []);
-  const sweepCurrent = sweep.status === "done" && sweep.forDesign === design;
+  const sweepCurrent = sweep.status === "done" && sameGeometry(sweep.forDesign, design);
   const blocked = drc.blocking > 0;
-  const base = design.meta.name.replace(/\W+/g, "_") || "design";
-  const items: { name: string; desc: string; ready: boolean; action?: () => void; milestone?: string; cad?: boolean; label?: string }[] = [
+  const base = design.meta.name.replace(/[^\p{L}\p{N}]+/gu, "_") || "design";
+  const items: { name: string; desc: string; action: () => void; cad?: boolean; label?: string }[] = [
     {
       name: "Full package (.zip)",
       desc: "assembly.step + parts/*.step + print/*.stl + BOM, README and design.json",
-      ready: true,
       cad: true,
       label: "Export",
       action: () => runCad("package"),
     },
-    { name: "assembly.step", desc: "STEP AP214 assembly: named, colored solids with pockets, ribs and holes; hardware as separate PURCHASED_ bodies", ready: true, cad: true, label: "Export", action: () => runCad("assembly") },
-    { name: "design.json", desc: "Source design for reloading", ready: true, action: saveJson },
-    { name: "BOM.csv", desc: "Parts, stock sizes, suppliers and cost", ready: true, action: () => downloadText(`${base}_BOM.csv`, bomCsv(), "text/csv") },
-    { name: "README.md", desc: "Summary, process profile, warnings and overrides", ready: true, action: () => downloadText(`${base}_README.md`, readme(model, drc), "text/markdown") },
-    { name: "print/*.3mf plates", desc: "Print-ready plates with AMS colors and ballast modifiers (STL per part is in the package now)", ready: false, milestone: "later" },
-    { name: "print/fit_coupon", desc: "Calibration coupon for this profile", ready: false, milestone: "next" },
-    { name: "jigs/*", desc: "Press anvils, pin drift guide, assembly cradle, lock-angle jig", ready: false, milestone: "later" },
-    { name: "instructions.pdf · fit_report.pdf", desc: "Illustrated steps, per-joint fit report", ready: false, milestone: "later" },
+    { name: "assembly.step", desc: "STEP AP214 assembly: named, colored solids with pockets, ribs and holes; hardware as separate PURCHASED_ bodies", cad: true, label: "Export", action: () => runCad("assembly") },
+    { name: "design.json", desc: "Source design for reloading", action: saveJson },
+    { name: "BOM.csv", desc: "Parts, stock sizes, suppliers and cost", action: () => downloadText(`${base}_BOM.csv`, bomCsv(), "text/csv") },
+    { name: "README.md", desc: "Summary, process profile, warnings and overrides", action: () => downloadText(`${base}_README.md`, readme(model, drc), "text/markdown") },
   ];
   return (
     <div className="panel left mode-panel">
@@ -242,23 +231,19 @@ export function ExportPanel() {
       </div>
       <div className="export-list">
         {items.map((it) => (
-          <div key={it.name} className={`export-item ${it.ready ? "" : "pending"}`}>
+          <div key={it.name} className="export-item">
             <div>
               <div className="ei-name">{it.name}</div>
               <div className="muted">{it.desc}</div>
             </div>
-            {it.ready ? (
-              <button
-                className="chip primary"
-                onClick={it.action}
-                disabled={!!it.cad && (blocked || !!busy)}
-                title={it.cad && blocked ? "Fix or override the DRC errors first" : undefined}
-              >
-                {it.label ?? "Download"}
-              </button>
-            ) : (
-              <span className="badge muted">{it.milestone}</span>
-            )}
+            <button
+              className="chip primary"
+              onClick={it.action}
+              disabled={!!it.cad && (blocked || !!busy)}
+              title={it.cad && blocked ? "Fix or override the DRC errors first" : undefined}
+            >
+              {it.label ?? "Download"}
+            </button>
           </div>
         ))}
       </div>
@@ -285,9 +270,13 @@ export function ExportPanel() {
           <button
             className="chip"
             onClick={async () => {
-              setSnaps(await saveSnapshot(snapName || `${design.meta.name} ${new Date().toLocaleString()}`, design));
-              setSnapName("");
-              notify("Snapshot saved.");
+              try {
+                setSnaps(await saveSnapshot(snapName || `${design.meta.name} ${new Date().toLocaleString()}`, design));
+                setSnapName("");
+                notify("Snapshot saved.");
+              } catch {
+                notify("The snapshot could not be saved in this browser. Use File > Save instead.");
+              }
             }}
           >
             Save
@@ -299,7 +288,15 @@ export function ExportPanel() {
               {s.name} <span className="muted">· {new Date(s.date).toLocaleString()}</span>
             </span>
             <span>
-              <button className="chip" onClick={() => load(s.design, true)}>
+              <button className="chip" onClick={() => {
+                  try {
+                    load(migrateDesign(s.design));
+                    notify(`Restored "${s.name}". Undo (Ctrl+Z) goes back.`);
+                  } catch (e) {
+                    notify(`Could not restore "${s.name}": ${(e as Error).message.slice(0, 120)}`);
+                  }
+                }}
+              >
                 Restore
               </button>
               <button className="chip" onClick={async () => setSnaps(await deleteSnapshot(s.id))}>
@@ -308,7 +305,7 @@ export function ExportPanel() {
             </span>
           </div>
         ))}
-        {!snaps.length && <div className="muted">No snapshots yet. Side-by-side comparison comes with milestone 6.</div>}
+        {!snaps.length && <div className="muted">No snapshots yet. They are kept in this browser.</div>}
       </div>
       <div className="note">Model: {model.rings.length} rings, Ø{model.outerDiameter.toFixed(1)} mm.</div>
     </div>

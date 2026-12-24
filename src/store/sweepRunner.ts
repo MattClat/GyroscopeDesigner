@@ -22,6 +22,7 @@ export function runSweepTest(): Promise<SweepResult | null> {
       worker = null;
       w.terminate();
       useStore.getState().setSweep({ status: "error", error: ev.message || "Sweep worker failed to start" });
+      useStore.getState().notify("The sweep test could not run. Try it again.");
       resolveP(null);
     };
     const onMsg = (e: MessageEvent<{ id: number; result?: SweepResult; error?: string }>) => {
@@ -29,6 +30,7 @@ export function runSweepTest(): Promise<SweepResult | null> {
       detach();
       if (e.data.error || !e.data.result) {
         useStore.getState().setSweep({ status: "error", error: e.data.error ?? "Sweep failed" });
+        useStore.getState().notify(`The sweep test failed: ${e.data.error ?? "no result"}`);
         resolveP(null);
         return;
       }

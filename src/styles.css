@@ -14,6 +14,7 @@
   --input: #14171b;
   --chip: #2a303a;
   --shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+  color-scheme: dark;
 }
 :root[data-theme="light"] {
   --bg: #eef0f3;
@@ -30,6 +31,7 @@
   --input: #f7f8fa;
   --chip: #eceff3;
   --shadow: 0 6px 24px rgba(0, 0, 0, 0.12);
+  color-scheme: light;
 }
 
 * {
@@ -251,7 +253,9 @@ select {
 }
 .panel {
   background: var(--panel);
+  overflow-x: hidden;
   overflow-y: auto;
+  scrollbar-width: thin;
   flex-shrink: 0;
 }
 .panel.left {
@@ -407,7 +411,7 @@ select {
 /* ---------- field rows */
 .row {
   display: grid;
-  grid-template-columns: 130px 1fr 30px;
+  grid-template-columns: 130px minmax(0, 1fr) 30px;
   align-items: center;
   gap: 6px;
   min-height: 28px;
@@ -420,6 +424,10 @@ select {
   display: flex;
   align-items: center;
   gap: 4px;
+}
+.row .ctl input[type="range"] {
+  flex: 1;
+  min-width: 0;
 }
 .row .ctl {
   display: flex;
@@ -656,6 +664,8 @@ input[type="color"] {
 .vp-toolbar .group {
   pointer-events: auto;
   display: flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   align-items: center;
   gap: 4px;
   background: color-mix(in srgb, var(--panel) 88%, transparent);
@@ -680,7 +690,8 @@ input[type="color"] {
   position: absolute;
   left: 8px;
   bottom: 30px;
-  width: 290px;
+  width: 300px;
+  max-width: calc(100% - 16px);
   background: color-mix(in srgb, var(--panel) 90%, transparent);
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -722,12 +733,13 @@ input[type="color"] {
 }
 .joint-row {
   display: grid;
-  grid-template-columns: 90px 1fr 44px;
+  grid-template-columns: 90px minmax(0, 1fr) 40px 22px;
   gap: 6px;
   align-items: center;
 }
-.joint-row {
-  grid-template-columns: 90px 1fr 40px 22px;
+.joint-row input[type="range"] {
+  width: 100%;
+  min-width: 0;
 }
 .joint-row.locked input[type="range"] {
   accent-color: var(--warn);
@@ -781,8 +793,13 @@ input[type="color"] {
 .vp-status {
   z-index: 40;
   position: absolute;
+  left: 10px;
   right: 10px;
   bottom: 8px;
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 11px;
   color: var(--muted);
 }
@@ -808,6 +825,7 @@ input[type="color"] {
   border-bottom-color: var(--accent);
 }
 .tab-body {
+  scrollbar-width: thin;
   overflow-y: auto;
   padding: 10px 12px;
   flex: 1;
@@ -1135,6 +1153,14 @@ tr.purchased td:first-child {
   padding: 8px 14px;
   border-radius: 8px;
   z-index: 200;
+  max-width: min(640px, calc(100vw - 32px));
+}
+
+/* ---------- shown when drawing the page fails */
+.crash {
+  max-width: 520px;
+  margin: 18vh auto 0;
+  padding: 0 16px;
 }
 
 /* ---------- responsive: tablet */
@@ -1182,6 +1208,13 @@ tr.purchased td:first-child {
   }
   .topbar {
     overflow-x: auto;
+  }
+  .menu {
+    position: fixed;
+    top: 44px;
+    left: 8px;
+    max-height: calc(100vh - 60px);
+    overflow-y: auto;
   }
   .brand span {
     display: none;

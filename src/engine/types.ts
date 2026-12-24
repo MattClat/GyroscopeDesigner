@@ -225,7 +225,7 @@ export interface PlatformResolved {
   /** double cup: the top seat's plate (along up); its cup is in cupShell, its spokes / arms are flagged `top` */
   topSeat: { plate: { r: number; z0: number; z1: number } } | null;
   plate: { r: number; z0: number; z1: number };
-  pocket: { r: number; z0: number; z1: number; wall: number } | null;
+  pocket: { r: number; z0: number; z1: number; /** top of the ballast (the pocket itself runs up to z1) */ fillTop: number; wall: number } | null;
   prongs: Rod[];
   spokes: Rod[];
   arms: Rod[];

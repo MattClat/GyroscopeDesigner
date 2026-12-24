@@ -10,6 +10,7 @@ import type { ResolvedModel } from "../engine/types";
 import { createDesign } from "../model/defaults";
 import { PRESETS } from "../model/presets";
 import { migrateDesign, type GyroDesign } from "../model/schema";
+import { sameGeometry } from "./designKey";
 
 enablePatches();
 
@@ -69,7 +70,8 @@ interface Store {
   update: (fn: (d: Draft<GyroDesign>) => void, coalesceKey?: string) => void;
   undo: () => void;
   redo: () => void;
-  load: (d: GyroDesign, keepHistory?: boolean) => void;
+  /** replace the whole design (preset, file, snapshot); undo brings the previous one back */
+  load: (d: GyroDesign) => void;
   setMode: (m: Mode) => void;
   setView: (fn: (v: ViewState) => Partial<ViewState>) => void;
   setTheme: (t: "dark" | "light") => void;
@@ -84,7 +86,7 @@ const COALESCE_MS = 700;
 
 function derive(design: GyroDesign, sweep: SweepState) {
   const model = resolve(design);
-  const drc = runDrc(model, sweep.forDesign === design ? sweep.result : null);
+  const drc = runDrc(model, sameGeometry(sweep.forDesign, design) ? sweep.result : null);
   return { model, drc };
 }
 
@@ -151,12 +153,16 @@ export const useStore = create<Store>((set, get) => ({
     const d = applyPatches(design, e.patches);
     set({ design: d, past: [...past, { ...e, key: undefined }], future: future.slice(1), ...derive(d, sweep) });
   },
-  load: (d, keepHistory = false) => {
+  load: (d) => {
     const sweep = initialSweep;
+    // one history step that swaps the whole design: earlier steps are patches against the design being
+    // replaced, so they only make sense again once this step has been undone
+    const step: HistoryEntry = { patches: [{ op: "replace", path: [], value: d }], inverse: [{ op: "replace", path: [], value: get().design }], time: Date.now() };
     set({
       design: d,
       sweep,
-      ...(keepHistory ? {} : { past: [], future: [] }),
+      past: [...get().past, step].slice(-500),
+      future: [],
       selected: null,
       assembleStep: 0,
       view: { ...get().view, angles: [], satAngles: [], poseMode: "rest" },
@@ -173,7 +179,7 @@ export const useStore = create<Store>((set, get) => ({
   focusOn: (point) => set({ focus: { point, nonce: Date.now() } }),
   setSweep: (s) => {
     const sweep = { ...get().sweep, ...s };
-    set({ sweep, drc: runDrc(get().model, sweep.forDesign === get().design ? sweep.result : null) });
+    set({ sweep, drc: runDrc(get().model, sameGeometry(sweep.forDesign, get().design) ? sweep.result : null) });
   },
   setAssembleStep: (assembleStep) => set({ assembleStep }),
   notify: (toast) => {
@@ -247,29 +253,49 @@ export function designFromHash(): GyroDesign | null {
   }
 }
 
-/** Restore from URL hash, else autosave, then keep autosaving. */
+/** Restore the autosave, open a shared design from the URL hash on top of it, then keep autosaving. */
 export async function initPersistence() {
-  const fromHash = designFromHash();
-  if (fromHash) {
-    useStore.getState().load(fromHash);
-    history.replaceState(null, "", location.pathname);
-    useStore.getState().notify("Loaded shared design from the link.");
-  } else {
-    try {
-      const saved = await idbGet(AUTOSAVE_KEY);
-      if (saved) useStore.getState().load(migrateDesign(saved));
-    } catch (e) {
-      console.warn("Autosave could not be restored", e);
-    }
+  const { load, notify } = useStore.getState();
+  try {
+    const saved = await idbGet(AUTOSAVE_KEY);
+    if (saved) load(migrateDesign(saved));
+  } catch (e) {
+    console.warn("Autosave could not be restored", e);
+    notify("Your last design could not be restored.");
   }
+  // the starting point: nothing before it to undo to
+  useStore.setState({ past: [], future: [] });
+
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let warned = false;
+  const saveNow = () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+    idbSet(AUTOSAVE_KEY, useStore.getState().design).catch((e) => {
+      console.warn("Autosave failed", e);
+      if (!warned) notify("Autosave isn't working in this browser. Use File > Save to keep your design.");
+      warned = true;
+    });
+  };
   useStore.subscribe((s, prev) => {
     if (s.design === prev.design) return;
     if (timer) clearTimeout(timer);
-    timer = setTimeout(() => {
-      idbSet(AUTOSAVE_KEY, s.design).catch(() => undefined);
-    }, 800);
+    timer = setTimeout(saveNow, 800);
   });
+  // closing or leaving the page right after an edit must not lose it
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden" && timer) saveNow();
+  });
+  window.addEventListener("pagehide", () => {
+    if (timer) saveNow();
+  });
+
+  if (location.hash.startsWith("#d=")) {
+    const shared = designFromHash();
+    history.replaceState(null, "", location.pathname);
+    if (shared) load(shared);
+    notify(shared ? "Opened the shared design. Undo (Ctrl+Z) goes back to yours." : "That share link is damaged or incomplete, so it wasn't opened.");
+  }
 }
 
 export function newDesign(rings = 3) {

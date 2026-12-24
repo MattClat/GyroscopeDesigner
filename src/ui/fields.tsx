@@ -116,6 +116,7 @@ export function AutoField({
   step = 0.1,
   digits = 2,
   min,
+  max,
   prov,
   disabled,
 }: {
@@ -127,6 +128,7 @@ export function AutoField({
   step?: number;
   digits?: number;
   min?: number;
+  max?: number;
   prov?: string;
   disabled?: boolean;
 }) {
@@ -140,6 +142,7 @@ export function AutoField({
         step={step}
         digits={digits}
         min={min}
+        max={max}
         disabled={disabled}
       />
       <button
@@ -205,7 +208,7 @@ export function TextField({ label, value, onChange, placeholder }: { label: stri
   );
 }
 
-export function TolField({ label, value, onChange, unit = "mm", prov }: { label: string; value: Tol; onChange: (t: Tol) => void; unit?: string; prov?: string }) {
+export function TolField({ label, value, onChange, unit = "mm", min, max, prov }: { label: string; value: Tol; onChange: (t: Tol) => void; unit?: string; min?: number; max?: number; prov?: string }) {
   const lo = value.nominal - value.minus;
   const hi = value.nominal + value.plus;
   return (
@@ -215,16 +218,45 @@ export function TolField({ label, value, onChange, unit = "mm", prov }: { label:
         <Info text={prov ?? `Range ${lo.toFixed(4)} – ${hi.toFixed(4)} ${unit}`} />
       </label>
       <div className="ctl">
-        <NumInput value={value.nominal} onCommit={(v) => onChange({ ...value, nominal: v })} step={0.01} digits={3} title="Nominal" />
+        <NumInput value={value.nominal} onCommit={(v) => onChange({ ...value, nominal: v })} step={0.01} digits={3} min={min} max={max} title="Nominal" />
         <span className="pm">+</span>
-        <NumInput value={value.plus} onCommit={(v) => onChange({ ...value, plus: v })} step={0.001} digits={4} title="Plus" />
+        <NumInput value={value.plus} onCommit={(v) => onChange({ ...value, plus: v })} step={0.001} digits={4} min={-1} max={1} title="Plus" />
         <span className="pm">−</span>
-        <NumInput value={value.minus} onCommit={(v) => onChange({ ...value, minus: v })} step={0.001} digits={4} title="Minus (negative = band above nominal)" />
+        <NumInput value={value.minus} onCommit={(v) => onChange({ ...value, minus: v })} step={0.001} digits={4} min={-1} max={1} title="Minus (negative = band above nominal)" />
       </div>
       <span className="unit">{unit}</span>
     </div>
   );
 }
+
+/** Numbers separated by commas or spaces, committed on leaving the field (or Enter). */
+export function NumListInput({ value, onCommit, placeholder }: { value: number[]; onCommit: (v: number[]) => void; placeholder?: string }) {
+  const text = value.join(", ");
+  return (
+    <input
+      // a new value from elsewhere (undo, another design) replaces the text
+      key={text}
+      className="text"
+      type="text"
+      placeholder={placeholder}
+      defaultValue={text}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+      }}
+      onBlur={(e) => {
+        const list = parseNumList(e.target.value);
+        if (list.join(", ") !== text) onCommit(list);
+        else e.target.value = text;
+      }}
+    />
+  );
+}
+export const parseNumList = (s: string) =>
+  s
+    .split(/[,;\s]+/)
+    .filter((x) => x !== "")
+    .map(Number)
+    .filter((x) => Number.isFinite(x));
 
 /** Circular dial for an angle in degrees, snapping near the given values. */
 export function AngleDial({

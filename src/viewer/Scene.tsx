@@ -11,6 +11,7 @@ import type { PivotHardware, ResolvedModel } from "../engine/types";
 import type { Vec3 } from "../engine/vec";
 import { add, DEG, mulMM, mulMV, rotX, scale } from "../engine/vec";
 import { useStore, type ViewState } from "../store/designStore";
+import { sameGeometry } from "../store/designKey";
 import { usePreview } from "../store/previewRunner";
 import { axialCylinder, cylinderBetween, mat3ToQuat, ringGeometry, shellPieceGeometry, standPrimitiveGeometry } from "./geometry";
 import { useViewerCmd } from "./viewerCmd";
@@ -247,7 +248,7 @@ function buildParts(m: ResolvedModel) {
     const down = scale(u, -1);
     pb.push({ key: "pocket-cover", geometry: axialCylinder(u, pl.pocket.z0, pl.pocket.z0 + 1, pl.pocket.r + pl.pocket.wall), kind: "printed", color: pc, partId: "platform", explodeDir: down, asm: { tag: "ballast" } });
     if (pl.ballast.mass > 0.05)
-      pb.push({ key: "ballast", geometry: axialCylinder(u, pl.pocket.z0 + 1, pl.pocket.z1 - 0.3, pl.pocket.r - 0.3), kind: "ballast", color: "#3b3f45", partId: "platform", explodeDir: down, asm: { tag: "ballast" } });
+      pb.push({ key: "ballast", geometry: axialCylinder(u, pl.pocket.z0 + 1, pl.pocket.fillTop - 0.3, pl.pocket.r - 0.3), kind: "ballast", color: "#3b3f45", partId: "platform", explodeDir: down, asm: { tag: "ballast" } });
   }
   [...pl.prongs, ...pl.spokes, ...pl.arms].forEach((s, i) =>
     pb.push({ key: `rod${i}`, geometry: cylinderBetween(s.from, s.to, s.r, 0, 16), kind: "printed", color: pc, partId: "platform", ...(s.top ? { explodeDir: u, asm: { tag: "top-cup" } } : {}) }),
@@ -327,32 +328,32 @@ export function Scene() {
   const design = useStore((s) => s.design);
   const preview = usePreview();
   const cadGeoms = useMemo(() => {
-    const map = new Map<string, { geometry: THREE.BufferGeometry; color: string }>();
+    const map = new Map<string, THREE.BufferGeometry>();
     for (const pm of preview.meshes) {
       const g = new THREE.BufferGeometry();
       g.setAttribute("position", new THREE.BufferAttribute(pm.positions, 3));
       g.setAttribute("normal", new THREE.BufferAttribute(pm.normals, 3));
       g.setIndex(new THREE.BufferAttribute(pm.index, 1));
       g.computeBoundingSphere();
-      map.set(pm.key, { geometry: g, color: pm.color });
+      map.set(pm.key, g);
     }
     return map;
   }, [preview.meshes]);
-  useEffect(() => () => cadGeoms.forEach((x) => x.geometry.dispose()), [cadGeoms]);
-  const detail = view.cadDetail && preview.forDesign === design && cadGeoms.size > 0;
+  useEffect(() => () => cadGeoms.forEach((g) => g.dispose()), [cadGeoms]);
+  const detail = view.cadDetail && sameGeometry(preview.forDesign, design) && cadGeoms.size > 0;
   /** CAD part key for a viewer part id (ring:<id> -> ring:<index>; crescents, platform and stand keep theirs) */
   const cadKeyOf = (partId: string) => {
     if (partId.startsWith("ring:")) return `ring:${model.rings.findIndex((r) => `ring:${r.id}` === partId)}`;
     return partId;
   };
-  const cadParts = (keys: string[], partId: string): PartMesh[] =>
+  const cadParts = (keys: string[], partId: string, color: string): PartMesh[] =>
     keys.flatMap((k) => {
-      const c = cadGeoms.get(k);
-      if (!c) return [];
+      const geometry = cadGeoms.get(k);
+      if (!geometry) return [];
       const up = model.platform.up;
       const extra: Partial<PartMesh> =
         k === "platform-top" ? { explodeDir: up, asm: { tag: "top-cup" } } : k === "ballast-cover" ? { explodeDir: scale(up, -1), asm: { tag: "ballast" } } : {};
-      return [{ key: `cad-${k}`, geometry: c.geometry, kind: "printed" as const, color: c.color, partId, ...extra }];
+      return [{ key: `cad-${k}`, geometry, kind: "printed" as const, color, partId, ...extra }];
     });
   const collisionBodies = useMemo(() => (view.animateSweep ? buildCollisionBodies(model, 1.6) : null), [model, view.animateSweep]);
   const steps = useMemo(() => (mode === "assemble" ? assemblySequence(model) : null), [model, mode]);
@@ -407,25 +408,35 @@ export function Scene() {
   const satRefs = useRef<(THREE.Group | null)[]>([]);
   const standRef = useRef<THREE.Group | null>(null);
   const hwRefs = useRef<Map<string, { mesh: THREE.Object3D; dir: Vec3; base: THREE.Vector3 }>>(new Map());
-  const matRefs = useRef<Map<string, THREE.MeshStandardMaterial[]>>(new Map());
+  const matRefs = useRef<Map<string, { partId: string; mat: THREE.MeshStandardMaterial }>>(new Map());
   const anim = useRef({ t: 0, explode: 0, lift: 0, step: -1, lastHits: "", install: 0 });
   const hitIds = useRef<Set<string>>(new Set());
+  /** red for parts colliding in the running animation, blue for the selected one */
+  const paint = () => {
+    for (const { partId, mat } of matRefs.current.values()) mat.emissive.set(hitIds.current.has(partId) ? "#ff1a1a" : partId === selected ? "#24476e" : "#000000");
+  };
 
   useFrame((_, dt) => {
     const a = anim.current;
     let ang = angles;
+    let sat = satAngles;
     if (view.animateSweep && J > 0) {
       a.t += dt;
       const per = 2.4;
-      const movable = model.joints.map((j, i) => (j.type === "fixed" || j.config === "frame" ? -1 : i)).filter((i) => i >= 0);
+      // the joints one after another, then the moon crescents
+      const movable = [
+        ...model.joints.map((j, i) => ({ type: j.type, limits: j.limits, frame: j.config === "frame", joint: i, sat: -1 })),
+        ...(model.moon?.crescents ?? []).map((c, i) => ({ type: c.type, limits: c.limits, frame: false, joint: -1, sat: i })),
+      ].filter((x) => x.type !== "fixed" && !x.frame);
       if (movable.length) {
         const k = Math.floor(a.t / per) % movable.length;
         const f = (a.t % per) / per;
-        ang = [...angles];
-        const jt = model.joints[movable[k]];
-        const lo = jt.limits ? jt.limits.min : -180;
-        const hi = jt.limits ? jt.limits.max : 180;
-        ang[movable[k]] = lo + (hi - lo) * f;
+        const mv = movable[k];
+        const lo = mv.limits ? mv.limits.min : -180;
+        const hi = mv.limits ? mv.limits.max : 180;
+        const at = lo + (hi - lo) * f;
+        if (mv.sat >= 0) (sat = [...satAngles])[mv.sat] = at;
+        else (ang = [...angles])[mv.joint] = at;
       }
     }
     const X = bodyTransforms(chain, ang.map((x) => x * DEG));
@@ -452,7 +463,7 @@ export function Scene() {
     (model.moon?.crescents ?? []).forEach((c, ci) => {
       const g = satRefs.current[ci];
       if (!g) return;
-      g.quaternion.copy(mat3ToQuat(mulMM(model.anchorFrame, rotX((satAngles[ci] ?? 0) * DEG))));
+      g.quaternion.copy(mat3ToQuat(mulMM(model.anchorFrame, rotX((sat[ci] ?? 0) * DEG))));
       const A = model.anchorFrame;
       const d = a.explode * c.side * 25; // exploded: slide out along the axis
       g.position.set(A[0] * d, A[3] * d, H + A[6] * d);
@@ -470,45 +481,46 @@ export function Scene() {
     }
     // live collision monitor while sweeping
     if (view.animateSweep && collisionBodies) {
-      const hits = collisionsAtPose(collisionBodies, model, ang.map((x) => x * DEG), 5, satAngles.map((x) => x * DEG));
+      const hits = collisionsAtPose(collisionBodies, model, ang.map((x) => x * DEG), 5, sat.map((x) => x * DEG));
       const key = [...hits].sort().join("|");
       if (key !== a.lastHits) {
         a.lastHits = key;
         hitIds.current = hits;
-        for (const [id, mats] of matRefs.current) {
-          const hit = hits.has(id) || (id.startsWith("ring:") && [...hits].some((h) => h === id));
-          for (const mm of mats) mm.emissive.set(hit ? "#ff1a1a" : id === selected ? "#2a4f7a" : "#000000");
-        }
+        paint();
       }
     }
   });
 
   // selection highlight
   useEffect(() => {
-    for (const [id, mats] of matRefs.current) for (const mm of mats) mm.emissive.set(id === selected ? "#24476e" : "#000000");
-  }, [selected, parts]);
+    // the animation leaves no collision glow behind when it stops
+    if (!view.animateSweep) {
+      hitIds.current = new Set();
+      anim.current.lastHits = "";
+    }
+    paint();
+  }, [selected, parts, detail, view.animateSweep]);
 
-  const registerMat = (id: string) => (mm: THREE.MeshStandardMaterial | null) => {
-    if (!mm) return;
-    const list = matRefs.current.get(id) ?? [];
-    if (!list.includes(mm)) list.push(mm);
-    matRefs.current.set(id, list);
+  const registerMat = (key: string, partId: string) => (mat: THREE.MeshStandardMaterial | null) => {
+    if (mat) matRefs.current.set(key, { partId, mat });
+    else matRefs.current.delete(key);
   };
-  useEffect(() => {
-    matRefs.current.clear();
-    hwRefs.current.clear();
-  }, [parts]);
 
-  // drag a ring with Shift held to turn its joint
+  // drag a ring or moon crescent with Shift held to turn it
   const controls = useThree((s) => s.controls) as unknown as OrbitControlsImpl | null;
-  const drag = useRef<{ body: number; x: number; start: number[] } | null>(null);
+  const drag = useRef<{ joint: number; sat: number; x: number; from: number; limits: { min: number; max: number } | null; angles: number[]; satAngles: number[] } | null>(null);
   useEffect(() => {
     const move = (e: PointerEvent) => {
       const d = drag.current;
       if (!d) return;
-      const next = [...d.start];
-      next[d.body] = ((((d.start[d.body] + (e.clientX - d.x) * 0.6 + 180) % 360) + 360) % 360) - 180;
-      useStore.getState().setView(() => ({ poseMode: "custom", angles: next }));
+      const turned = d.from + (e.clientX - d.x) * 0.6;
+      const at = d.limits ? Math.min(d.limits.max, Math.max(d.limits.min, turned)) : ((((turned + 180) % 360) + 360) % 360) - 180;
+      // everything else keeps the angle it is shown at
+      const angles = [...d.angles];
+      const satAngles = [...d.satAngles];
+      if (d.sat >= 0) satAngles[d.sat] = at;
+      else angles[d.joint] = at;
+      useStore.getState().setView(() => ({ poseMode: "custom", angles, satAngles }));
     };
     const up = () => {
       if (drag.current && controls) controls.enabled = true;
@@ -523,12 +535,14 @@ export function Scene() {
   }, [controls]);
 
   const onDown = (body: number) => (e: ThreeEvent<PointerEvent>) => {
-    if (!e.shiftKey || body < 0) return;
-    const jt = model.joints[body];
-    if (!jt || jt.type === "fixed" || jt.config === "frame") return;
+    // bodies: a chain index, -1 the stand, -2 and below the moon crescents
+    if (!e.shiftKey || body === -1) return;
+    const sat = body <= -2 ? -2 - body : -1;
+    const jt = sat >= 0 ? model.moon?.crescents[sat] : model.joints[body];
+    if (!jt || jt.type === "fixed" || ("config" in jt && jt.config === "frame")) return;
     e.stopPropagation();
     if (controls) controls.enabled = false;
-    drag.current = { body, x: e.nativeEvent.clientX, start: [...angles] };
+    drag.current = { joint: body, sat, x: e.nativeEvent.clientX, from: (sat >= 0 ? satAngles[sat] : angles[body]) ?? 0, limits: jt.limits, angles: [...angles], satAngles: [...satAngles] };
   };
   const onClick = (partId: string) => (e: ThreeEvent<MouseEvent>) => {
     e.stopPropagation();
@@ -653,6 +667,7 @@ export function Scene() {
         key={p.key}
         ref={(g) => {
           if (g && p.explodeDir) hwRefs.current.set(p.key, { mesh: g, dir: p.explodeDir, base: new THREE.Vector3(0, 0, 0) });
+          else hwRefs.current.delete(p.key);
         }}
       >
         <mesh
@@ -664,7 +679,7 @@ export function Scene() {
           onPointerOut={p.pivot && metal ? () => setHot(null) : undefined}
         >
           <meshStandardMaterial
-            ref={p.kind === "printed" || p.kind === "cap" ? registerMat(p.partId) : undefined}
+            ref={p.kind === "printed" || p.kind === "cap" ? registerMat(p.key, p.partId) : undefined}
             onUpdate={recompileOnTransparency}
             {...props}
             {...(metal
@@ -709,7 +724,7 @@ export function Scene() {
       {showStand && (
         <group ref={standRef} position={[0, 0, H]}>
           {parts.stand.map((p) => renderPart(p, -1))}
-          {detail && cadParts(["stand"], "stand").map((p) => renderPart(p, -1))}
+          {detail && cadParts(["stand"], "stand", design.appearance.partColors.stand ?? "#5b5f66").map((p) => renderPart(p, -1))}
           {renderLabels("stand", 0)}
         </group>
       )}
@@ -717,8 +732,8 @@ export function Scene() {
         (!st || st.showSats) &&
         parts.sats.map((list, ci) => (
           <group key={`sat${ci}`} ref={(g) => (satRefs.current[ci] = g)} position={[0, 0, H]}>
-            {list.map((p) => renderPart(p, -2))}
-            {detail && model.moon && cadParts([model.moon.crescents[ci].id], model.moon.crescents[ci].id).map((p) => renderPart(p, -2))}
+            {list.map((p) => renderPart(p, -2 - ci))}
+            {detail && model.moon && cadParts([model.moon.crescents[ci].id], model.moon.crescents[ci].id, model.moon.crescents[ci].ring.color).map((p) => renderPart(p, -2 - ci))}
             {renderLabels("sat", ci)}
           </group>
         ))}
@@ -726,8 +741,8 @@ export function Scene() {
         visibleBodies && !visibleBodies.has(b) ? null : (
           <group key={b} ref={(g) => (groupRefs.current[b] = g)} position={[0, 0, H]}>
             {list.map((p) => renderPart(p, b))}
-            {detail && b < model.rings.length && cadParts([`ring:${b}`], `ring:${model.rings[b].id}`).map((p) => renderPart(p, b))}
-            {detail && b === model.platform.body && cadParts(["platform", "platform-top", "ballast-cover"], "platform").map((p) => renderPart(p, b))}
+            {detail && b < model.rings.length && cadParts([`ring:${b}`], `ring:${model.rings[b].id}`, model.rings[b].color).map((p) => renderPart(p, b))}
+            {detail && b === model.platform.body && cadParts(["platform", "platform-top", "ballast-cover"], "platform", design.appearance.partColors.platform ?? "#d9d4c7").map((p) => renderPart(p, b))}
             {b === parts.ballBody && showBall && !view.hardwareOnly && renderPart(parts.ballPart, b)}
             {renderLabels("body", b)}
           </group>
@@ -818,6 +833,7 @@ function HwCallout({ l, hot, expanded, setHot }: { l: HwLabel; hot: boolean; exp
   const camera = useThree((s) => s.camera);
   const size = useThree((s) => s.size);
   const side = useRef(0);
+  const moved = useRef("");
   useFrame(() => {
     const g = ref.current;
     if (!g || !card.current) return;
@@ -828,10 +844,15 @@ function HwCallout({ l, hot, expanded, setHot }: { l: HwLabel; hot: boolean; exp
     // leader clearly points the other way (hysteresis)
     const dx = ((b.x - a.x) * size.width) / 2;
     const s = side.current === 0 ? (dx >= 0 ? 1 : -1) : dx * side.current < -12 ? -side.current : side.current;
-    if (s !== side.current) {
-      side.current = s;
-      card.current.style.transform = s > 0 ? "translate(6px, -50%)" : "translate(calc(-100% - 6px), -50%)";
-    }
+    side.current = s;
+    // while the leader's end is in view, slide the card back in if it would run off an edge
+    const wCard = card.current.offsetWidth;
+    const x = ((b.x + 1) * size.width) / 2;
+    const left = s > 0 ? 6 : -6 - wCard;
+    const inView = x >= 0 && x <= size.width;
+    const shifted = inView ? Math.max(4 - x, Math.min(left, size.width - 4 - wCard - x)) : left;
+    const t = `translate(${Math.round(shifted)}px, -50%)`;
+    if (t !== moved.current) card.current.style.transform = moved.current = t;
   });
   return (
     <group ref={ref}>
@@ -840,7 +861,6 @@ function HwCallout({ l, hot, expanded, setHot }: { l: HwLabel; hot: boolean; exp
         <div
           ref={card}
           className={`hw-label ${hot ? "hot" : ""}`}
-          style={{ transform: "translate(6px, -50%)" }}
           onMouseEnter={() => setHot(l.key)}
           onMouseLeave={() => setHot(null)}
         >

@@ -2,7 +2,8 @@ import { Canvas } from "@react-three/fiber";
 import { useEffect, useMemo, useState } from "react";
 import { overallDimensions } from "../engine/dimensions";
 import { runSweepTest } from "../store/sweepRunner";
-import { requestPreview, usePreview } from "../store/previewRunner";
+import { sameGeometry } from "../store/designKey";
+import { cancelPreview, requestPreview, usePreview } from "../store/previewRunner";
 import { jointSpecRef } from "../engine/drc";
 import type { GyroDesign } from "../model/schema";
 import { useStore } from "../store/designStore";
@@ -39,6 +40,7 @@ export function Viewport() {
   const preview = usePreview();
   useEffect(() => {
     if (cadDetailOn) requestPreview(previewDesign);
+    else cancelPreview();
   }, [previewDesign, cadDetailOn]);
   const view = useStore((s) => s.view);
   const setView = useStore((s) => s.setView);
@@ -49,7 +51,7 @@ export function Viewport() {
   const mode = useStore((s) => s.mode);
   const go = useViewerCmd((s) => s.go);
   const [showJoints, setShowJoints] = useState(true);
-  const stale = sweep.status === "done" && sweep.forDesign !== design;
+  const stale = sweep.status === "done" && !sameGeometry(sweep.forDesign, design);
   const angles = poseAngles(model, view);
   const satAngles = satPoseAngles(model, view);
   const dims = useMemo(() => overallDimensions(model, angles, satAngles), [model, angles.join(), satAngles.join()]);
@@ -82,9 +84,13 @@ export function Viewport() {
           <Toggle
             on={view.cadDetail}
             onClick={() => setView((s) => ({ cadDetail: !s.cadDetail }))}
-            title="Show the exported CAD parts: pin holes, bushing pockets and crush ribs (built in the background after each edit)"
+            title={
+              view.cadDetail && preview.status === "error"
+                ? `The CAD detail could not be built, so simplified parts are shown: ${preview.error ?? "unknown error"}`
+                : "Show the exported CAD parts: pin holes, bushing pockets and crush ribs (built in the background after each edit)"
+            }
           >
-            {view.cadDetail && preview.status === "building" ? "Detail…" : "Detail"}
+            {view.cadDetail && preview.status === "building" ? "Detail…" : view.cadDetail && preview.status === "error" ? "Detail ⚠" : "Detail"}
           </Toggle>
           <Toggle on={view.showLabels} onClick={() => setView((s) => ({ showLabels: !s.showLabels }))} title="Label the hardware at each pivot (hover a label to highlight its parts)">
             Labels
@@ -127,8 +133,9 @@ export function Viewport() {
               {sweep.result?.collisions.length ? `${sweep.result.collisions.length} hit` : "clear"}
             </span>
           )}
+          {sweep.status === "error" && <span className="badge err" title={sweep.error}>failed</span>}
           {stale && <span className="badge muted">stale</span>}
-          <Toggle on={view.animateSweep} onClick={() => setView((s) => ({ animateSweep: !s.animateSweep }))} title="Animate every joint through its range; collisions glow red">
+          <Toggle on={view.animateSweep} onClick={() => setView((s) => ({ animateSweep: !s.animateSweep }))} title="Animate every joint and crescent through its range; collisions glow red">
             Animate
           </Toggle>
         </div>
@@ -239,14 +246,14 @@ export function Viewport() {
                   </div>
                 );
               })}
-              <div className="hint">Shift-drag a ring to turn it · click a part to select</div>
+              <div className="hint">Shift-drag a ring or crescent to turn it · click a part to select</div>
             </>
           )}
         </div>
       )}
 
-      <div className="vp-status">
-        overall {dims.size.map((x) => x.toFixed(0)).join(" × ")} mm ({dims.size.map((x) => (x / 25.4).toFixed(1)).join(" × ")} in) · Ø{model.outerDiameter.toFixed(1)} mm · {model.totalMass.toFixed(0)} g · resolve {model.resolveMs.toFixed(1)} ms
+      <div className="vp-status" title={`Recalculated in ${model.resolveMs.toFixed(1)} ms`}>
+        overall {dims.size.map((x) => x.toFixed(0)).join(" × ")} mm ({dims.size.map((x) => (x / 25.4).toFixed(1)).join(" × ")} in) · Ø{model.outerDiameter.toFixed(1)} mm · {model.totalMass.toFixed(0)} g
       </div>
     </div>
   );

@@ -42,7 +42,7 @@ Double-click the .bat:
 ```bash
 npm install
 npx vite --port 5173      # dev server -> http://localhost:5173
-npm test                  # 91 tests, ~45 s: engine, meshes, crescents, assembly guide, CAD via OpenCascade WASM
+npm test                  # 100 tests, ~45 s: engine, meshes, crescents, assembly guide, CAD via OpenCascade WASM
 npm run test:stress       # ~1.5 min: hundreds of random designs through the engine, 25 through the CAD export
 npm run typecheck
 npm run build             # production build in dist/
@@ -85,7 +85,7 @@ release while the antivirus scanned it crashed the dev server with `EBUSY`.
 | `Ctrl+Z`, `Ctrl+Shift+Z` or `Ctrl+Y` | Undo / redo |
 | `Ctrl+S` | Save design JSON |
 | `[` `]` | Hide/show the left / right panel |
-| Shift-drag a ring | Turn its joint in the viewport |
+| Shift-drag a ring or crescent | Turn it in the viewport (stays within its limits) |
 | `←` `→` | Previous / next step (Assemble mode) |
 
 ### Workflow
@@ -164,7 +164,11 @@ Initial, Rest (gravity), Zero.
 
 Options: **process-compensated** holes (enlarged by the printer's hole compensation) or **nominal**,
 and pose **as displayed (rest)** or **all joints at 0°** (locked joints stay at their lock angle).
-Export runs the sweep test first if the design changed and is blocked by unresolved DRC errors.
+Export runs the sweep test first if the geometry changed and is blocked by unresolved DRC errors.
+
+**Not in the exported parts:** stops for limited joints, counterweight and detent-magnet pockets, a
+bushing's flange, and screw holes in the wall plate. Rule CAD-01 lists the ones a design relies on, so
+they can be added in SolidWorks.
 
 ---
 
@@ -288,14 +292,18 @@ The spec's ENV/FIT/MFG/ASM/PHY/ARC/LIM rules, plus these additions:
 | GEO-02 | The moon layout uses the side-trunnion anchor |
 | ENV-04 | The crescents clear each other and the inner gimbal at every angle |
 | LIM-02 | Swing limits are in order (error) and contain the joint's initial angle (warning) |
+| CAD-01 | Nothing the design relies on is missing from the exported CAD |
 
 Locked joints add info notes about gluing and how many axes still self-level.
 
 ### Persistence
 
-- The design autosaves to IndexedDB.
+- The design autosaves to IndexedDB (0.8 s after an edit, and at once when the page is hidden or closed).
 - Share links carry lz-string-compressed JSON in the URL hash.
 - Snapshots are stored in IndexedDB.
+- Opening a preset, file, snapshot or share link is one undo step that swaps the whole design.
+- `sameGeometry()` (`src/store/designKey.ts`) decides if a sweep result or CAD preview still applies:
+  names of the design, colors, loads and DRC overrides don't make them stale.
 - Undo/redo uses Immer patches; edits from the same control within 700 ms coalesce into one step.
 
 ---
@@ -490,6 +498,11 @@ Added beyond the spec:
   - The earlier revolved-arc trouble above may have been the same merge step.
 - **A plausible volume doesn't make a valid solid.** OpenCascade booleans can also adjust their inputs'
   tolerances in place, so check validity on the result you keep.
+- **History patches only fit the design they were made on.** Restoring a snapshot used to keep the old
+  undo steps, and undoing then mixed two designs. A whole-design swap has to be a step of its own.
+- **`Number("")` is 0.** An empty list field added a 0° detent; drop empty pieces before converting.
+- **Limit numeric fields.** A 2000 mm wall made the resolver work for over a minute; every field that
+  drives a size has a maximum now.
 - **Stress-test with random designs.**
   - Resolving and checking a thousand random variants found no crashes, but it did find the joint-limit,
     rest-pose and quick-fix bugs above.
@@ -501,6 +514,9 @@ Added beyond the spec:
 
 ## 8. Ideas and next steps
 
+- Real stops for limited joints, counterweight and magnet pockets, wall-plate screw holes (see CAD-01).
+- Base extras: felt-pad recesses, ballast cavity, engraved nameplate, rotating base (the schema has
+  fields for them, but nothing builds them, so the panel no longer shows them).
 - Fit coupon and test joint export (print these first to calibrate the fits).
 - Teardrop or flat-top horizontal holes for FDM; true STEP instancing; STEP re-import validation.
 - 3MF plates with AMS colors and ballast modifier volumes.

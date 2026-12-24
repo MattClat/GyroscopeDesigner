@@ -168,14 +168,15 @@ export function resolvePlatform(inp: PlatformInput): PlatformResolved {
     volume = (ballastMass / Math.max(density, 0.05)) * 1000; // mm^3
     const h = Math.max(1, volume / (Math.PI * rp * rp));
     const wall = 1.2;
-    let z1 = plate.z0;
+    // a set offset lowers the ballast; the pocket's wall still runs up to the plate it hangs from
+    let fillTop = plate.z0;
     if (spec.ballast.offsetBelowCenter !== "auto") {
       const want = -(spec.ballast.offsetBelowCenter as number) + h / 2;
-      z1 = Math.min(plate.z0, want);
+      fillTop = Math.min(plate.z0, want);
     }
-    const z0 = z1 - h - 1.0;
-    pocket = { r: rp, z0, z1, wall };
-    ballastZ = z1 - h / 2;
+    const z0 = fillTop - h - 1.0;
+    pocket = { r: rp, z0, z1: plate.z0, fillTop, wall };
+    ballastZ = fillTop - h / 2;
     ballastNote = capped
       ? `Ballast capped at ${ballastMass.toFixed(1)} g (what fits a ${maxDepth} mm pocket).`
       : autoMass
@@ -280,7 +281,7 @@ export function resolvePlatform(inp: PlatformInput): PlatformResolved {
     const h = pocket.z1 - pocket.z0;
     items.push(part(vol(pocket.r + pocket.wall, h, pocket.r) * dens, pocket.r + pocket.wall, h, (pocket.z0 + pocket.z1) / 2, pocket.r));
     items.push(part(vol(pocket.r + pocket.wall, 1.0) * dens, pocket.r + pocket.wall, 1.0, pocket.z0 + 0.5));
-    if (ballastMass > 0) items.push(part(ballastMass, pocket.r, Math.max(1, h - 1), ballastZ));
+    if (ballastMass > 0) items.push(part(ballastMass, pocket.r, Math.max(1, pocket.fillTop - pocket.z0 - 1), ballastZ));
   }
   const rod = (from: Vec3, to: Vec3, r: number) => {
     const L = len(sub(to, from));

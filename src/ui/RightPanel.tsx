@@ -167,6 +167,7 @@ function OverrideButton({ fd }: { fd: Finding }) {
       <button
         className="chip danger"
         disabled={!ok}
+        title={ok ? undefined : "Write at least 12 characters"}
         onClick={() => update((d) => void d.drcOverrides.push({ key: fd.key, acknowledgement: text.trim(), date: new Date().toISOString() }))}
       >
         Acknowledge
@@ -323,7 +324,6 @@ export function FitTab() {
 
 export function MassTab() {
   const model = useStore((s) => s.model);
-  const N = model.rings.length;
   return (
     <div className="mass">
       <div className="kpis">
@@ -414,7 +414,7 @@ export function MassTab() {
           </tbody>
         </table>
         <div className="note">
-          Analytic mass properties with an FDM shell + infill model. {N > 0 ? "Enter slicer-reported masses after milestone 2 to rescale." : ""}
+          Estimated from the geometry with a shell + infill model; your slicer's figures will differ a little.
         </div>
       </div>
     </div>
@@ -511,7 +511,7 @@ export function BomTab() {
       </table>
       <div className="bom-foot">
         <span>Hardware total ${total.toFixed(2)}</span>
-        <button className="chip" onClick={() => downloadText(`${model.design.meta.name.replace(/\W+/g, "_")}_BOM.csv`, bomCsv(), "text/csv")}>
+        <button className="chip" onClick={() => downloadText(`${model.design.meta.name.replace(/[^\p{L}\p{N}]+/gu, "_")}_BOM.csv`, bomCsv(), "text/csv")}>
           Download BOM.csv
         </button>
       </div>

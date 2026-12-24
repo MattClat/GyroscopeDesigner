@@ -44,6 +44,7 @@ export const RULES: RuleDef[] = [
   { id: "ARC-03", rule: "Single-pin joints use stacked bushings, a collar, and pass bending / edge-pressure checks", severity: "error" },
   { id: "GEO-01", rule: "Pivot bosses on the same ring don't overlap", severity: "error" },
   { id: "GEO-02", rule: "Moon crescents need a two-sided horizontal anchor (side trunnion)", severity: "error" },
+  { id: "CAD-01", rule: "Everything the design relies on is in the exported CAD", severity: "warning" },
   { id: "LIM-01", rule: "Ring count is between 1 and 5", severity: "error" },
   { id: "LIM-02", rule: "Swing limits are in order and contain the joint's initial angle", severity: "warning" },
 ];
@@ -435,7 +436,12 @@ export function runDrc(m: ResolvedModel, sweep?: SweepResult | null): DrcResult 
         limit: "≥ 0.005 mm",
         parts: m.joints.filter((j) => j.pivots.length).map((j) => partJoint(j.index)),
         fix: !d.hardware.ream.enabled
-          ? { label: "Plan reaming to 3.010–3.020 mm after pressing", apply: (x) => void (x.hardware.ream.enabled = true) }
+          ? (() => {
+              // a running fit on this pin, whatever its size
+              const min = round2(d.hardware.pin.diameter.nominal + 0.01);
+              const max = round2(d.hardware.pin.diameter.nominal + 0.02);
+              return { label: `Plan reaming to ${f2(min, 3)}–${f2(max, 3)} mm after pressing`, apply: (x: GyroDesign) => void (x.hardware.ream = { enabled: true, min, max }) };
+            })()
           : d.process.pocket.style === "crush-ribs" && d.process.pocket.ribInterference > 0.06
             ? { label: "Lower rib interference by 0.05 mm", apply: (x) => void (x.process.pocket.ribInterference = round2(x.process.pocket.ribInterference - 0.05)) }
             : undefined,
@@ -613,7 +619,7 @@ export function runDrc(m: ResolvedModel, sweep?: SweepResult | null): DrcResult 
         key: `ASM-02:press:${j}`,
         rule: "ASM-02",
         severity: spec.pinRetention === "glue" ? "info" : "warning",
-        message: `${jt.label}: pin-in-child needs the pin ${spec.pinRetention === "glue" ? "glued" : "pressed"} into the child through the parent bushing during final assembly (support the child with the assembly cradle).`,
+        message: `${jt.label}: pin-in-child needs the pin ${spec.pinRetention === "glue" ? "glued" : "pressed"} into the child through the parent bushing during final assembly (support the child behind the hole).`,
         parts: [partJoint(j)],
       });
     if (jt.config === "cantilever" && j === 0 && d.anchor.style === "bottom-spindle")
@@ -836,7 +842,7 @@ export function runDrc(m: ResolvedModel, sweep?: SweepResult | null): DrcResult 
       key: `LOCK:${jt.index}`,
       rule: "PHY-01",
       severity: "info",
-      message: `${jt.label} is locked at ${f2(jt.initialAngle, 0)}°: set it with the printed angle jig, then glue the pins in both parts (or add a drop of glue between the thrust pads).`,
+      message: `${jt.label} is locked at ${f2(jt.initialAngle, 0)}°: set it with an angle gauge, then glue the pins in both parts (or add a drop of glue between the thrust pads).`,
       parts: [partJoint(jt.index)],
     });
   if (lockedJoints.length) {
@@ -852,6 +858,51 @@ export function runDrc(m: ResolvedModel, sweep?: SweepResult | null): DrcResult 
           : `With ${lockedJoints.map((j) => j.label.split(" → ")[1]).join(", ")} locked, the ball platform self-levels about ${leveling} axis${leveling > 1 ? "es" : ""}.`,
       parts: ["platform"],
     });
+  }
+
+  // ---------------- CAD-01: things the design relies on that the export doesn't contain
+  {
+    const limited = [
+      ...m.joints.filter((j) => j.limits && j.pivots.length > 0).map((j) => ({ label: j.label, part: partJoint(j.index), lim: j.limits! })),
+      ...(moon?.crescents ?? []).filter((c) => c.limits).map((c) => ({ label: c.name, part: c.id, lim: c.limits! })),
+    ];
+    for (const l of limited)
+      add({
+        key: `CAD-01:stops:${l.part}`,
+        rule: "CAD-01",
+        severity: "warning",
+        message: `${l.label}: the ${f2(l.lim.min, 0)}…${f2(l.lim.max, 0)}° swing limit is only used for the checks. The exported parts have no stops, so add them in your CAD or the joint will turn past it.`,
+        parts: [l.part],
+      });
+    m.rings.forEach((r, i) => {
+      if (r.counterweight)
+        add({
+          key: `CAD-01:counterweight:${i}`,
+          rule: "CAD-01",
+          severity: "warning",
+          message: `${r.name}: its balance counts on ${f2(r.counterweight.mass, 1)} g of steel near the two arc ends. The exported ring has no pockets for it, so add them in your CAD.`,
+          parts: [partRing(i)],
+        });
+    });
+    for (const jt of m.joints)
+      if (jt.pivots.length > 0 && jointSpecRef(d, jt.index).detents?.length)
+        add({
+          key: `CAD-01:detents:${jt.index}`,
+          rule: "CAD-01",
+          severity: "info",
+          message: `${jt.label}: the parts list includes detent magnets, but the exported parts have no pockets for them.`,
+          parts: [partJoint(jt.index)],
+        });
+    if (d.hardware.bushing.type === "flanged")
+      add({
+        key: "CAD-01:flange",
+        rule: "CAD-01",
+        severity: "warning",
+        message: `The bushing's${d.hardware.bushing.flange ? ` Ø${d.hardware.bushing.flange.od} x ${d.hardware.bushing.flange.thickness} mm` : ""} flange isn't modeled: pockets are cut for a plain sleeve. Use a plain bushing, or add room for the flange in your CAD.`,
+        parts: [],
+      });
+    if (m.stand.kind === "wall-plate")
+      add({ key: "CAD-01:wall", rule: "CAD-01", severity: "info", message: "The wall plate is exported without screw holes: drill it, or add them in your CAD.", parts: ["stand"] });
   }
 
   // ---------------- PHY-01
@@ -924,7 +975,7 @@ export function runDrc(m: ResolvedModel, sweep?: SweepResult | null): DrcResult 
       key: "MFG-04:stand",
       rule: "MFG-04",
       severity: "info",
-      message: `Stand (${f2(m.stand.maxDimension, 0)} mm) exceeds the build volume; it will be split with 3 mm dowel alignment holes.`,
+      message: `Stand (${f2(m.stand.maxDimension, 0)} mm) exceeds the build volume; split it in your slicer or CAD and glue the halves.`,
       parts: ["stand"],
     });
 

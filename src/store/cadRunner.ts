@@ -4,6 +4,8 @@ import { readme } from "../engine/report";
 import type { GeometryMode, PoseMode } from "../cad/build";
 import type { CadRequest, CadResponse } from "../workers/cadWorker";
 import { bomCsv } from "../ui/RightPanel";
+import { create } from "zustand";
+import { sameGeometry } from "./designKey";
 import { useStore } from "./designStore";
 import { runSweepTest } from "./sweepRunner";
 
@@ -24,7 +26,23 @@ export function dropCadWorker(w: Worker) {
 
 export type CadExportKind = "assembly" | "package";
 
-const safe = (s: string) => s.replace(/[^A-Za-z0-9_.-]+/g, "_");
+/** Progress of the running export (null = none). Kept here so it survives switching modes. */
+export const useExport = create<{ busy: string | null }>(() => ({ busy: null }));
+
+const safe = (s: string) => s.replace(/[^\p{L}\p{N}_.-]+/gu, "_");
+
+/** File names for the parts, made unique: two parts with the same name must not overwrite each other. */
+export function partFileNames(names: string[]): string[] {
+  const used = new Set<string>();
+  return names.map((n) => {
+    const base = safe(n) || "part";
+    let name = base;
+    // compare without case: Windows treats Ring.stl and ring.stl as one file
+    for (let k = 2; used.has(name.toLowerCase()); k++) name = `${base}_${k}`;
+    used.add(name.toLowerCase());
+    return name;
+  });
+}
 
 function save(name: string, data: BlobPart, type: string) {
   const a = document.createElement("a");
@@ -34,23 +52,41 @@ function save(name: string, data: BlobPart, type: string) {
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 
-export async function exportCad(kind: CadExportKind, mode: GeometryMode, pose: PoseMode, onProgress: (msg: string | null) => void) {
+export async function exportCad(kind: CadExportKind, mode: GeometryMode, pose: PoseMode) {
+  if (useExport.getState().busy) return;
+  const onProgress = (busy: string | null) => useExport.setState({ busy });
+  onProgress("Starting");
+  try {
+    await runExport(kind, mode, pose, onProgress);
+  } catch (e) {
+    useStore.getState().notify(`CAD export failed: ${e instanceof Error ? e.message : String(e)}`);
+  } finally {
+    onProgress(null);
+  }
+}
+
+async function runExport(kind: CadExportKind, mode: GeometryMode, pose: PoseMode, onProgress: (msg: string | null) => void) {
   const st = useStore.getState();
   if (st.drc.blocking > 0) {
     st.notify(`Export blocked: ${st.drc.blocking} DRC error${st.drc.blocking > 1 ? "s" : ""}. Fix or override them in the DRC tab.`);
     return;
   }
   // ENV-02: the sampled sweep runs before export
-  if (!(st.sweep.status === "done" && st.sweep.forDesign === st.design)) {
+  if (!(st.sweep.status === "done" && sameGeometry(st.sweep.forDesign, st.design))) {
     onProgress("Running the sweep test (ENV-02)");
     const r = await runSweepTest();
     if (!r) {
       onProgress(null);
       return;
     }
-    if (r.collisions.length) {
-      onProgress(null);
-      useStore.getState().notify("Export stopped: the sweep test found collisions (see DRC).");
+    const now = useStore.getState();
+    if (!sameGeometry(now.sweep.forDesign, now.design)) {
+      now.notify("Export stopped: the design changed during the sweep test. Export again.");
+      return;
+    }
+    // collisions acknowledged in the DRC tab don't block
+    if (now.drc.blocking > 0) {
+      now.notify("Export stopped: the sweep test found collisions (see DRC).");
       return;
     }
   }
@@ -107,10 +143,11 @@ export async function exportCad(kind: CadExportKind, mode: GeometryMode, pose: P
       "design.json": strToU8(JSON.stringify(design, null, 2)),
     };
     if (res.warnings.length) files["EXPORT_WARNINGS.txt"] = strToU8(res.warnings.join("\n") + "\n");
-    for (const p of res.parts) {
-      files[`parts/${safe(p.name)}.step`] = new Uint8Array(p.step);
-      files[`print/${safe(p.name)}.stl`] = new Uint8Array(p.stl);
-    }
+    const fileNames = partFileNames(res.parts.map((p) => p.name));
+    res.parts.forEach((p, i) => {
+      files[`parts/${fileNames[i]}.step`] = new Uint8Array(p.step);
+      files[`print/${fileNames[i]}.stl`] = new Uint8Array(p.stl);
+    });
     save(`${base}_package.zip`, zipSync(files, { level: 6 }) as Uint8Array<ArrayBuffer>, "application/zip");
   }
   if (res.warnings.length) {

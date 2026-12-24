@@ -85,7 +85,7 @@ export const PRESETS: Preset[] = [
   {
     id: "moon-offset",
     name: "Moon, small crescent pushed out",
-    description: "Small crescent enlarged and shifted off-center into the big one's opening (logo look); its swing is limited by printed stops.",
+    description: "Small crescent enlarged and shifted off-center into the big one's opening (logo look); it swings through a limited range, not a full turn.",
     make: moonOffset,
   },
   {

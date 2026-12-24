@@ -423,11 +423,15 @@ export function runSweep(m: ResolvedModel, opts: { step?: number; combined?: num
         dofs = Array.from({ length: hi - lo }, (_, i) => lo + 1 + i);
       } else if (isStand(A) || isStand(B)) dofs = [...new Set([...dofsOf(A), ...dofsOf(B)])];
       else {
-        // crescents and ring 0 all turn about the anchor axis: only their difference matters,
-        // so vary one crescent and the chain joints inside ring 0
+        // crescents and ring 0 all turn about the anchor axis: only their difference matters, so
+        // turning one crescent fully covers the other side too. A locked or limited one doesn't:
+        // then the other crescent (or ring 0) has to turn as well
         const sat = A.sat !== undefined ? A : B;
         const other = sat === A ? B : A;
-        dofs = [J + sat.sat!, ...(other.sat === undefined ? Array.from({ length: other.body }, (_, i) => i + 1) : [])];
+        const turns = (dof: number) => range(dof)[1] - range(dof)[0] >= 2 * Math.PI - 1e-9;
+        const otherDof = other.sat !== undefined ? J + other.sat : 0;
+        const spin = turns(J + sat.sat!) ? [J + sat.sat!] : turns(otherDof) ? [otherDof] : [J + sat.sat!, otherDof];
+        dofs = [...spin, ...(other.sat === undefined ? Array.from({ length: other.body }, (_, i) => i + 1) : [])];
       }
       dofs = dofs.filter((d) => range(d)[1] > range(d)[0]);
       const poseList: Pose[] = [];
@@ -471,7 +475,7 @@ export function runSweep(m: ResolvedModel, opts: { step?: number; combined?: num
 /**
  * Collision-free swing of joint j around its rest angle, other joints at rest: steps outward both ways
  * until the child's side of the chain hits anything outside it. Returns degrees, already shrunk by a margin
- * for the printed stops, or null if the rest pose itself collides.
+ * for safety, or null if the rest pose itself collides.
  */
 export function freeSwingRange(m: ResolvedModel, j: number, stepDeg = 2, marginDeg = 5): { min: number; max: number; full: boolean } | null {
   const bodies = buildCollisionBodies(m, 2);

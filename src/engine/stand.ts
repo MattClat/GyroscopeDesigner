@@ -199,7 +199,7 @@ export function resolveStand(inp: StandInput): StandResolved {
       box("Wall plate", P(0, -back - 3, 0), [2 * (Rsi + ta) + 20, 6, wa * 2 + 30]);
       hasBase = false;
       centerHeight = inp.E0 + 80;
-      notes.push("Wall plate: two keyhole slots for M4 screws. Tip-over not applicable.");
+      notes.push("Wall plate: drill it for your screws. Tip-over not applicable.");
       break;
     }
     case "legs": {
@@ -216,7 +216,6 @@ export function resolveStand(inp: StandInput): StandResolved {
       break;
     }
   }
-  if (spec.rotatingBase) notes.push("Rotating base adds a lazy-susan joint (pin + bushing + thrust washer) under the stand.");
 
   // ---- base
   let base: StandResolved["base"] = null;
@@ -276,7 +275,7 @@ export function resolveStand(inp: StandInput): StandResolved {
   const bv = inp.process.buildVolume;
   const buildMax = Math.max(bv.x, bv.y);
   const buildFits = maxDim <= Math.min(buildMax, Math.hypot(bv.x, bv.y) * 0.95) && (base ? 2 * base.radius <= Math.min(bv.x, bv.y) : true);
-  if (!buildFits) notes.push("Stand exceeds the build volume: it will be auto-split with 3 mm dowel alignment holes and a glue gap.");
+  if (!buildFits) notes.push("Stand exceeds the build volume: split it in your slicer or CAD and glue the halves.");
 
   return {
     kind,

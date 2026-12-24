@@ -3,6 +3,7 @@ import { useStore } from "./store/designStore";
 import { LeftPanel } from "./ui/LeftPanel";
 import { AssemblePanel, ExportPanel, SimulatePanel } from "./ui/ModePanels";
 import { RightPanel } from "./ui/RightPanel";
+import { inControl } from "./ui/keys";
 import { TopBar } from "./ui/TopBar";
 import { Viewport } from "./viewer/Viewport";
 
@@ -59,8 +60,7 @@ export default function App() {
   // [ and ] toggle the side panels (not while typing)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (inControl(e) || e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === "[") setLeftOpen(!leftOpen);
       if (e.key === "]") setRightOpen(!rightOpen);
     };

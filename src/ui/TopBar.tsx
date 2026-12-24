@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { PRESETS } from "../model/presets";
+import { PRESETS, type Preset } from "../model/presets";
 import { migrateDesign } from "../model/schema";
+import { inControl, inTextField } from "./keys";
 import { downloadText, newDesign, shareUrl, useStore, type Mode } from "../store/designStore";
 
 const MODES: { id: Mode; label: string; key: string }[] = [
@@ -12,7 +13,12 @@ const MODES: { id: Mode; label: string; key: string }[] = [
 
 export function saveJson() {
   const d = useStore.getState().design;
-  downloadText(`${d.meta.name.replace(/\W+/g, "_") || "design"}.gyro.json`, JSON.stringify(d, null, 2));
+  downloadText(`${d.meta.name.replace(/[^\p{L}\p{N}]+/gu, "_") || "design"}.gyro.json`, JSON.stringify(d, null, 2));
+}
+
+export function loadPreset(p: Preset) {
+  useStore.getState().load(p.make());
+  useStore.getState().notify(`Loaded "${p.name}". Undo (Ctrl+Z) brings the previous design back.`);
 }
 
 export function TopBar() {
@@ -34,8 +40,7 @@ export function TopBar() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName;
-      const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+      const typing = inTextField(e);
       const mod = e.ctrlKey || e.metaKey;
       if (mod && e.key.toLowerCase() === "z" && !typing) {
         e.preventDefault();
@@ -47,7 +52,7 @@ export function TopBar() {
       } else if (mod && e.key.toLowerCase() === "s") {
         e.preventDefault();
         saveJson();
-      } else if (!typing && !mod && ["1", "2", "3", "4"].includes(e.key)) {
+      } else if (!inControl(e) && !mod && !e.altKey && ["1", "2", "3", "4"].includes(e.key)) {
         setMode(MODES[+e.key - 1].id);
       }
     };
@@ -55,11 +60,29 @@ export function TopBar() {
     return () => window.removeEventListener("keydown", onKey);
   }, [undo, redo, setMode]);
 
+  // the menu closes on a click elsewhere or Escape
+  const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const onDown = (e: PointerEvent) => {
+      if (!menuRef.current?.contains(e.target as Node)) setMenu(false);
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenu(false);
+    };
+    window.addEventListener("pointerdown", onDown);
+    window.addEventListener("keydown", onEsc);
+    return () => {
+      window.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("keydown", onEsc);
+    };
+  }, [menu]);
+
   const open = async (file: File) => {
     try {
       const d = migrateDesign(JSON.parse(await file.text()));
       load(d);
-      notify(`Opened ${file.name}`);
+      notify(`Opened ${file.name}. Undo (Ctrl+Z) goes back.`);
     } catch (e) {
       notify(`Could not open ${file.name}: ${(e as Error).message.slice(0, 120)}`);
     }
@@ -78,21 +101,21 @@ export function TopBar() {
         <span>Gyroscope Designer</span>
       </div>
       <input className="name" value={design.meta.name} onChange={(e) => update((d) => void (d.meta.name = e.target.value), "name")} />
-      <div className="menu-wrap">
+      <div className="menu-wrap" ref={menuRef}>
         <button className="chip" onClick={() => setMenu(!menu)}>
           File ▾
         </button>
         {menu && (
-          <div className="menu" onMouseLeave={() => setMenu(false)}>
+          <div className="menu">
             <div className="menu-label">New</div>
             {[1, 2, 3, 4, 5].map((n) => (
-              <button key={n} onClick={() => (newDesign(n), setMenu(false))}>
+              <button key={n} onClick={() => (newDesign(n), notify("New design. Undo (Ctrl+Z) brings the previous one back."), setMenu(false))}>
                 Blank, {n} ring{n > 1 ? "s" : ""}
               </button>
             ))}
             <div className="menu-label">Presets</div>
             {PRESETS.map((p) => (
-              <button key={p.id} onClick={() => (load(p.make()), setMenu(false))}>
+              <button key={p.id} onClick={() => (loadPreset(p), setMenu(false))}>
                 {p.name}
               </button>
             ))}
