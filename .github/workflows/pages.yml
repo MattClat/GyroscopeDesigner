@@ -1,0 +1,38 @@
+# Publishes the app to https://mattclat.github.io/GyroscopeDesigner/ every time master is pushed.
+# Needs Settings > Pages > Source set to "GitHub Actions" (once).
+name: Publish to GitHub Pages
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # the page lives in a subfolder (/GyroscopeDesigner/), so the built files are linked relatively
+      - run: npm run build -- --base=./
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist
+      - id: deploy
+        uses: actions/deploy-pages@v5
