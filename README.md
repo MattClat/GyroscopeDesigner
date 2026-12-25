@@ -522,3 +522,12 @@ Added beyond the spec:
 - 3MF plates with AMS colors and ballast modifier volumes.
 - Printable jigs, including a lock-angle jig for locked rings.
 - Physics simulation (spin-down, flick, ball retention) per spec milestone 5.
+
+---
+
+## License
+
+Required Notice: Copyright 2026 Matt Clatworthy (https://mattclat.com)
+
+Free for any noncommercial use under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). Commercial use
+needs permission first. The open-source packages the app is built with keep their own licenses.
